@@ -1,26 +1,26 @@
-#Description of files 
+# Description of files 
 include: public header files
 src: implementation files and main 
 tests: unit tests for the search algorithm 
 data: local datasets 
 
-#Requirements 
+# Requirements 
 CMake >=3.20
 C++20 compiler (gcc 10+)
 OpenCV 4.x
 Eigen 3.x 
 
-#How to install on WSL
+# How to install on WSL
 sudo apt install -y build-essential cmake libopencv-dev libeigen3-dev 
 
-#Build 
+# Build 
 cmake -S . -B build 
 cmake --build build 
 
-#Run
+# Run
 ./build/image_search
 
-#Common Parameters
+# Common Parameters
 -hp <path>: κατάλογος του HPatches.
 -mir <path>: κατάλογος του MIRFlickr-25K.
 -split <file>: αρχείο με τον διαχωρισμό training,
