@@ -6,4 +6,5 @@ cmake-build-*/
 .vscode/
 *.ppm
 *.jpg
-data/
+data/*
+!data/split.txt
