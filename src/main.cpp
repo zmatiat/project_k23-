@@ -16,6 +16,8 @@ int main(int argc, char* argv[]) {
     int nbits = 8;
     double w = 0.05;
 
+    int method_counter = 0;
+
     std::string set;
     std::string method;
     std::string hp;
@@ -44,9 +46,11 @@ int main(int argc, char* argv[]) {
         } else if (arg == "-split" && i + 1 < argc) {
             split = argv[++i];
         } else if (arg == "-exact") {
+            method_counter++;
             method = "exact";
         } else if (arg == "-lsh") {
             method = "lsh";
+            method_counter++;
         }else if (arg == "-k" && i + 1 < argc) {
             k = std::stoi(argv[++i]);
         } else if (arg == "-L" && i + 1 < argc) {
@@ -55,6 +59,7 @@ int main(int argc, char* argv[]) {
             w = std::stod(argv[++i]);
         } else if (arg == "-hypercube") {
             method = "hypercube";
+            method_counter++;
         }else if (arg == "-kproj" && i + 1 < argc) {
             kproj = std::stoi(argv[++i]);
         } else if (arg == "-M" && i + 1 < argc) {
@@ -63,15 +68,30 @@ int main(int argc, char* argv[]) {
             probes = std::stoi(argv[++i]);
         }else if (arg == "-ivfflat") {
             method = "ivfflat";
+            method_counter++;
         }else if (arg == "-kclusters" && i + 1 < argc) {
             kclusters = std::stoi(argv[++i]);
         } else if (arg == "-nprobe" && i + 1 < argc) {
             nprobe = std::stoi(argv[++i]);
         } else if (arg == "-ivfpq") {
             method = "ivfpq";
+            method_counter++;
         }else if (arg == "-nbits" && i + 1 < argc) {
             nbits = std::stoi(argv[++i]);
+        }else {
+            std::cerr << "Error: Unknown argument " << arg << "\n";
+            return 1;
         }
+    }
+
+    if (!set.empty() &&  set != "validation" && set != "test") {
+        std::cerr << "Error: Invalid value for -set. Must be validation or test.\n";
+        return 1;
+    }
+
+    if (method_counter != 1) {
+        std::cerr << "Error: Exactly one method must be selected (-exact, -lsh, -hypercube, -ivfflat, -ivfpq).\n"; 
+        return 1;
     }
 
     if (M == -1) {
