@@ -8,7 +8,14 @@ find_package(OpenCV REQUIRED)
 find_package(Eigen3 REQUIRED)
 add_executable(image_search
     src/main.cpp
+    src/dataset.cpp
     #Here i will add more cpp files after creating them 
+)
+target_include_directories(image_search PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/include
+)
+target_link_libraries(image_search PRIVATE
+    ${OpenCV_LIBS}
 )
 
 # Link OpenCV
