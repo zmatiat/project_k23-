@@ -1,3 +1,126 @@
-int main() {
+#include <iostream>
+#include <string>
+
+int main(int argc, char* argv[]) {
+    int D = 0;
+    int S = 0;
+    int vocab = 0;
+    int seed = 0;
+    int k =4;
+    int L = 5;
+    int kproj = 10;
+    int M = -1; // -1 means not set, will be set later
+    int probes = 10;
+    int kclusters = -1; // -1 means not set, will be set to ceil(sqrt(n)) later
+    int nprobe = 5;
+    int nbits = 8;
+    double w = 0.05;
+
+    int method_counter = 0;
+
+    std::string set;
+    std::string method;
+    std::string hp;
+    std::string mir;
+    std::string o;
+    std::string split;
+
+    for (int i = 1; i < argc; ++i) {
+        std::string arg = argv[i];
+        if (arg == "-D" && i + 1 < argc) {
+            D = std::stoi(argv[++i]);
+        }else if (arg == "-S" && i + 1 < argc) {
+            S = std::stoi(argv[++i]);
+        }else if (arg == "-vocab" && i + 1 < argc) {
+            vocab = std::stoi(argv[++i]);
+        }else if (arg == "-seed" && i + 1 < argc) {
+            seed = std::stoi(argv[++i]);
+        }else if (arg == "-hp" && i + 1 < argc) {
+            hp = argv[++i];
+        }else if (arg == "-mir" && i + 1 < argc) {
+            mir = argv[++i];
+        } else if (arg == "-set" && i + 1 < argc) {
+            set = argv[++i];
+        }else if (arg == "-o" && i + 1 < argc) {
+            o = argv[++i];
+        } else if (arg == "-split" && i + 1 < argc) {
+            split = argv[++i];
+        } else if (arg == "-exact") {
+            method_counter++;
+            method = "exact";
+        } else if (arg == "-lsh") {
+            method = "lsh";
+            method_counter++;
+        }else if (arg == "-k" && i + 1 < argc) {
+            k = std::stoi(argv[++i]);
+        } else if (arg == "-L" && i + 1 < argc) {
+            L = std::stoi(argv[++i]);
+        } else if (arg == "-w" && i + 1 < argc) {
+            w = std::stod(argv[++i]);
+        } else if (arg == "-hypercube") {
+            method = "hypercube";
+            method_counter++;
+        }else if (arg == "-kproj" && i + 1 < argc) {
+            kproj = std::stoi(argv[++i]);
+        } else if (arg == "-M" && i + 1 < argc) {
+            M = std::stoi(argv[++i]);
+        } else if (arg == "-probes" && i + 1 < argc) {
+            probes = std::stoi(argv[++i]);
+        }else if (arg == "-ivfflat") {
+            method = "ivfflat";
+            method_counter++;
+        }else if (arg == "-kclusters" && i + 1 < argc) {
+            kclusters = std::stoi(argv[++i]);
+        } else if (arg == "-nprobe" && i + 1 < argc) {
+            nprobe = std::stoi(argv[++i]);
+        } else if (arg == "-ivfpq") {
+            method = "ivfpq";
+            method_counter++;
+        }else if (arg == "-nbits" && i + 1 < argc) {
+            nbits = std::stoi(argv[++i]);
+        }else {
+            std::cerr << "Error: Unknown argument " << arg << "\n";
+            return 1;
+        }
+    }
+
+    if (!set.empty() &&  set != "validation" && set != "test") {
+        std::cerr << "Error: Invalid value for -set. Must be validation or test.\n";
+        return 1;
+    }
+
+    if (method_counter != 1) {
+        std::cerr << "Error: Exactly one method must be selected (-exact, -lsh, -hypercube, -ivfflat, -ivfpq).\n"; 
+        return 1;
+    }
+
+    if (M == -1) {
+        if (method == "hypercube") {
+            M = 500; 
+        } else if (method == "ivfpq") {
+            M = 16;
+        } 
+    }
+
+    // debug print
+    std::cout << "D: " << D << '\n';
+    std::cout << "S: " << S << '\n';
+    std::cout << "Vocab: " << vocab << '\n';
+    std::cout << "Seed: " << seed << '\n';
+    std::cout << "HP: " << hp << '\n';
+    std::cout << "MIR: " << mir << '\n';
+    std::cout << "Set: " << set <<  '\n';
+    std::cout << "Output: " << o <<  '\n';
+    std::cout << "Split: " << split <<  '\n';
+    std::cout << "Method: " << method <<  '\n';
+    std::cout << "k: " << k << '\n';
+    std::cout << "L: " << L << '\n';
+    std::cout << "w: " << w << '\n';
+    std::cout << "kproj: " << kproj << '\n';
+    std::cout << "M: " << M << '\n';
+    std::cout << "probes: " << probes << '\n';
+    std::cout << "kclusters: " << kclusters << '\n';
+    std::cout << "nprobe: " << nprobe << '\n';
+    std::cout << "nbits: " << nbits << '\n';
     return 0;
 }
