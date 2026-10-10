@@ -6,6 +6,16 @@ int main(int argc, char* argv[]) {
     int S = 0;
     int vocab = 0;
     int seed = 0;
+    int k =4;
+    int L = 5;
+    int kproj = 10;
+    int M = -1; // -1 means not set, will be set later
+    int probes = 10;
+    int kclusters = -1; // -1 means not set, will be set to ceil(sqrt(n)) later
+    int nprobe = 5;
+    int nbits = 8;
+    double w = 0.05;
+
     std::string set;
     std::string method;
     std::string hp;
@@ -37,14 +47,41 @@ int main(int argc, char* argv[]) {
             method = "exact";
         } else if (arg == "-lsh") {
             method = "lsh";
+        }else if (arg == "-k" && i + 1 < argc) {
+            k = std::stoi(argv[++i]);
+        } else if (arg == "-L" && i + 1 < argc) {
+            L = std::stoi(argv[++i]);
+        } else if (arg == "-w" && i + 1 < argc) {
+            w = std::stod(argv[++i]);
         } else if (arg == "-hypercube") {
             method = "hypercube";
+        }else if (arg == "-kproj" && i + 1 < argc) {
+            kproj = std::stoi(argv[++i]);
+        } else if (arg == "-M" && i + 1 < argc) {
+            M = std::stoi(argv[++i]);
+        } else if (arg == "-probes" && i + 1 < argc) {
+            probes = std::stoi(argv[++i]);
         }else if (arg == "-ivfflat") {
             method = "ivfflat";
+        }else if (arg == "-kclusters" && i + 1 < argc) {
+            kclusters = std::stoi(argv[++i]);
+        } else if (arg == "-nprobe" && i + 1 < argc) {
+            nprobe = std::stoi(argv[++i]);
         } else if (arg == "-ivfpq") {
             method = "ivfpq";
+        }else if (arg == "-nbits" && i + 1 < argc) {
+            nbits = std::stoi(argv[++i]);
+        }
+    }
+
+    if (M == -1) {
+        if (method == "hypercube") {
+            M = 500; 
+        } else if (method == "ivfpq") {
+            M = 16;
         } 
     }
+
     // debug print
     std::cout << "D: " << D << '\n';
     std::cout << "S: " << S << '\n';
@@ -56,6 +93,14 @@ int main(int argc, char* argv[]) {
     std::cout << "Output: " << o <<  '\n';
     std::cout << "Split: " << split <<  '\n';
     std::cout << "Method: " << method <<  '\n';
-
+    std::cout << "k: " << k << '\n';
+    std::cout << "L: " << L << '\n';
+    std::cout << "w: " << w << '\n';
+    std::cout << "kproj: " << kproj << '\n';
+    std::cout << "M: " << M << '\n';
+    std::cout << "probes: " << probes << '\n';
+    std::cout << "kclusters: " << kclusters << '\n';
+    std::cout << "nprobe: " << nprobe << '\n';
+    std::cout << "nbits: " << nbits << '\n';
     return 0;
 }
