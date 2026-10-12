@@ -29,3 +29,25 @@ Eigen3::Eigen
 
 # Enable warnings 
 target_compile_options(image_search PRIVATE -Wall -Wextra -Wpedantic)
+
+add_executable(test_sift
+    tests/test_sift.cpp
+    src/sift_extract.cpp
+)
+
+target_include_directories(test_sift PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/include
+)
+
+target_link_libraries(test_sift PRIVATE
+    ${OpenCV_LIBS}
+)
+
+add_executable(test_dataset
+    tests/test_dataset.cpp
+    src/dataset.cpp
+)
+
+target_include_directories(test_dataset PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/include
+)
