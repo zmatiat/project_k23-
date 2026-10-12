@@ -69,7 +69,7 @@ void Dataset::scan_sequence(const std::filesystem::path& hpatches_root ,
         const auto p = entry.path();
         if (p.extension() == ".ppm") {
             seq.images.push_back(p); 
-        } else if (p.filename().string().rfind("H_1_", 0) == 0) {
+        } else if (p.filename().string().rfind("H_1_", 0) == 0) { //might need to remove? might need for query 
             seq.homographies.push_back(p);
         }
     }
