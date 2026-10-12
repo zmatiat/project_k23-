@@ -1,4 +1,3 @@
-// include/image_search/sift_extract.hpp
 #pragma once
 
 #include <filesystem>
