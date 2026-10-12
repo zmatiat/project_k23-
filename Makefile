@@ -4,7 +4,7 @@ INCLUDES = -Iinclude
 
 TARGET = search
 
-SRC = src/main.cpp src/dataset.cpp src/distance.cpp
+SRC = src/main.cpp src/dataset.cpp src/distance.cpp src/ranking.cpp
 OBJ = $(SRC:.cpp=.o)
 
 $(TARGET): $(OBJ)
