@@ -10,6 +10,7 @@ add_executable(image_search
     src/main.cpp
     src/dataset.cpp
     src/sift_extract.cpp
+    src/descriptor_pool.cpp
     #Here i will add more cpp files after creating them 
 )
 
@@ -50,4 +51,20 @@ add_executable(test_dataset
 
 target_include_directories(test_dataset PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/include
+)
+
+# Test descriptor pool (sampler)
+add_executable(test_sampler
+    tests/test_sampler.cpp
+    src/dataset.cpp
+    src/sift_extract.cpp
+    src/descriptor_pool.cpp
+)
+
+target_include_directories(test_sampler PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/include
+)
+
+target_link_libraries(test_sampler PRIVATE
+    ${OpenCV_LIBS}
 )

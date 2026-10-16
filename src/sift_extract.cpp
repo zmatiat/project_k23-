@@ -16,7 +16,7 @@ cv::Mat load_image(const std :: filesystem ::path & path){
     if (!std::filesystem::is_regular_file(path)) {
         throw std::runtime_error("Not a regular file: " + path.string());
     }
-    //read image in grayscale
+
     cv::Mat image = cv::imread(path.string(), cv::IMREAD_GRAYSCALE); //read image in grayscale
     //check if image is empty
     if (image.empty()) {
