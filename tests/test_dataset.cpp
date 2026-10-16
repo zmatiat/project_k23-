@@ -2,16 +2,17 @@
 #include <cassert>
 #include <iostream>
 
-int main() {
+int main(int argc, char** argv) {
+    if (argc < 3) {
+        std::cerr << "Usage: " << argv[0] << " <hp_root> <split_file>\n";
+        return 1;
+    }
 
-    const std::string hp_root = 
-        "/datasets/hpatches/hpatches-sequences-release/hpatches-sequences-release";
-    const std::string split_file = 
-        "/home/zmatiat/project_k23-/data/split.txt";
+    const std::string hp_root    = argv[1];
+    const std::string split_file = argv[2];
 
     image_search::Dataset ds(hp_root, split_file);
 
-    //checking the number of sequences in the dataset and their types
     assert(ds.all().size() == 116);
     assert(ds.with_type(image_search::DatasetType::Train).size() == 70);
     assert(ds.with_type(image_search::DatasetType::Validation).size() == 23);
