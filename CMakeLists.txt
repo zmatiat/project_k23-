@@ -11,6 +11,7 @@ add_executable(image_search
     src/dataset.cpp
     src/sift_extract.cpp
     src/descriptor_pool.cpp
+     src/kmeans.cpp 
     #Here i will add more cpp files after creating them 
 )
 
@@ -66,5 +67,22 @@ target_include_directories(test_sampler PRIVATE
 )
 
 target_link_libraries(test_sampler PRIVATE
+    ${OpenCV_LIBS}
+)
+
+
+add_executable(test_kmeans
+    tests/test_kmeans.cpp
+    src/dataset.cpp
+    src/sift_extract.cpp
+    src/descriptor_pool.cpp
+    src/kmeans.cpp
+)
+
+target_include_directories(test_kmeans PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/include
+)
+
+target_link_libraries(test_kmeans PRIVATE
     ${OpenCV_LIBS}
 )
