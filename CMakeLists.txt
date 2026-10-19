@@ -11,7 +11,9 @@ add_executable(image_search
     src/dataset.cpp
     src/sift_extract.cpp
     src/descriptor_pool.cpp
-     src/kmeans.cpp 
+    src/kmeans.cpp 
+    src/distance.cpp 
+    src/representation.cpp
     #Here i will add more cpp files after creating them 
 )
 
@@ -84,5 +86,20 @@ target_include_directories(test_kmeans PRIVATE
 )
 
 target_link_libraries(test_kmeans PRIVATE
+    ${OpenCV_LIBS}
+)
+
+add_executable(test_representation
+    tests/test_representation.cpp
+    src/representation.cpp
+    src/sift_extract.cpp
+    src/distance.cpp    # <-- Το χρειάζεται το vectorizer
+)
+
+target_include_directories(test_representation PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/include
+)
+
+target_link_libraries(test_representation PRIVATE
     ${OpenCV_LIBS}
 )

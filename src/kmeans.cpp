@@ -143,7 +143,7 @@ cv::Mat train_kmeans(const cv::Mat& descriptors, int K, unsigned int seed, int m
                 for (int d = 0; d < dims; ++d) {
                     float new_val = static_cast<float>(sum_ptr[d] / counts[c]);
                     //find the maximum shift of any center to check for convergence
-                    `max_center_shift = std::max(max_center_shift, std::abs(static_cast<double>(new_val) - center_ptr[d])); 
+                    max_center_shift = std::max(max_center_shift, std::abs(static_cast<double>(new_val) - center_ptr[d])); 
                     center_ptr[d] = new_val;
                 }
             }
