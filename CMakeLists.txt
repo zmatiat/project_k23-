@@ -27,10 +27,6 @@ target_include_directories(image_search PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/include
 )
 
-target_link_libraries(image_search PRIVATE
-    ${OpenCV_LIBS} #not needed 
-)
-
 # Link OpenCV
 target_link_libraries(image_search PRIVATE 
     ${OpenCV_LIBS}
@@ -97,18 +93,18 @@ target_link_libraries(test_kmeans PRIVATE
 
 
 
-add_executable(test_represenation
-    tests/test_represenation.cpp
+add_executable(test_representation
+    tests/test_representation.cpp
     src/representation.cpp
     src/sift_extract.cpp
     src/distance.cpp    
 )
 
-target_include_directories(test_represenation PRIVATE
+target_include_directories(test_representation PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/include
 )
 
-target_link_libraries(test_represenation PRIVATE
+target_link_libraries(test_representation PRIVATE
     ${OpenCV_LIBS}
 )
 
@@ -139,4 +135,23 @@ add_executable(test_output
 
 target_include_directories(test_output PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/include
+)
+
+add_executable(test_exact_integration
+    tests/test_exact_integration.cpp
+    src/dataset.cpp
+    src/sift_extract.cpp
+    src/kmeans.cpp
+    src/representation.cpp
+    src/distance.cpp
+    src/ranking.cpp
+    src/exact_search.cpp
+)
+
+target_include_directories(test_exact_integration PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/include
+)
+
+target_link_libraries(test_exact_integration PRIVATE
+    ${OpenCV_LIBS}
 )
