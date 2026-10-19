@@ -5,7 +5,7 @@ INCLUDES = -Iinclude
 TARGET = search
 
 
-SRC = src/main.cpp src/dataset.cpp src/distance.cpp src/ranking.cpp  src/sift_extract.cpp src/evaluation.cpp src/descriptor_pool.cpp  src/kmeans.cpp  src/representation.cpp 
+SRC = src/main.cpp src/dataset.cpp src/distance.cpp src/ranking.cpp  src/sift_extract.cpp src/evaluation.cpp src/descriptor_pool.cpp src/outputs.cpp src/kmeans.cpp src/exact_search.cpp  src/representation.cpp 
 >>>>>>> main
 OBJ = $(SRC:.cpp=.o)
 
