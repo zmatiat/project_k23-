@@ -14,6 +14,7 @@ add_executable(image_search
     src/sift_extract.cpp
     src/descriptor_pool.cpp
     src/kmeans.cpp 
+    src/representation.cpp
     src/distance.cpp
     src/ranking.cpp
     src/evaluation.cpp
@@ -91,6 +92,23 @@ target_include_directories(test_kmeans PRIVATE
 )
 
 target_link_libraries(test_kmeans PRIVATE
+    ${OpenCV_LIBS}
+)
+
+
+
+add_executable(test_represenation
+    tests/test_represenation.cpp
+    src/representation.cpp
+    src/sift_extract.cpp
+    src/distance.cpp    
+)
+
+target_include_directories(test_represenation PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/include
+)
+
+target_link_libraries(test_represenation PRIVATE
     ${OpenCV_LIBS}
 )
 
