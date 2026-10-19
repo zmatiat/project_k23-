@@ -6,28 +6,35 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
 find_package(OpenCV REQUIRED)
 find_package(Eigen3 REQUIRED)
+
+# Main executable 
 add_executable(image_search
     src/main.cpp
     src/dataset.cpp
     src/sift_extract.cpp
     src/descriptor_pool.cpp
-     src/kmeans.cpp 
+    src/kmeans.cpp 
+    src/distance.cpp
+    src/ranking.cpp
+    src/evaluation.cpp
+    src/output.cpp
+    src/exact_search.cpp
     #Here i will add more cpp files after creating them 
 )
-
 
 target_include_directories(image_search PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/include
 )
+
 target_link_libraries(image_search PRIVATE
     ${OpenCV_LIBS} #not needed 
 )
 
 # Link OpenCV
-target_link_libraries(image_search PRIVATE ${OpenCV_LIBS}
-Eigen3::Eigen
+target_link_libraries(image_search PRIVATE 
+    ${OpenCV_LIBS}
+    Eigen3::Eigen
 )
-
 
 # Enable warnings 
 target_compile_options(image_search PRIVATE -Wall -Wextra -Wpedantic)
@@ -85,4 +92,33 @@ target_include_directories(test_kmeans PRIVATE
 
 target_link_libraries(test_kmeans PRIVATE
     ${OpenCV_LIBS}
+)
+
+add_executable(test_exact
+    tests/test_exact.cpp
+    src/exact_search.cpp
+    src/ranking.cpp
+    src/distance.cpp
+)
+
+target_include_directories(test_exact PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/include
+)
+
+add_executable(test_evaluation
+    tests/test_evaluation.cpp
+    src/evaluation.cpp
+)
+
+target_include_directories(test_evaluation PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/include
+)
+
+add_executable(test_output
+    tests/test_output.cpp
+    src/output.cpp
+)
+
+target_include_directories(test_output PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/include
 )
