@@ -20,6 +20,7 @@ add_executable(image_search
     src/evaluation.cpp
     src/output.cpp
     src/exact_search.cpp
+    src/lsh.cpp
     #Here i will add more cpp files after creating them 
 )
 
@@ -154,4 +155,15 @@ target_include_directories(test_exact_integration PRIVATE
 
 target_link_libraries(test_exact_integration PRIVATE
     ${OpenCV_LIBS}
+)
+
+add_executable(test_lsh
+    tests/test_lsh.cpp
+    src/lsh.cpp
+    src/ranking.cpp   
+    src/distance.cpp  
+)
+
+target_include_directories(test_lsh PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/include
 )
