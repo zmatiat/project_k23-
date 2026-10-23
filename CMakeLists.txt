@@ -21,6 +21,7 @@ add_executable(image_search
     src/output.cpp
     src/exact_search.cpp
     src/lsh.cpp
+    src/hypercube.cpp
     #Here i will add more cpp files after creating them 
 )
 
@@ -167,3 +168,11 @@ add_executable(test_lsh
 target_include_directories(test_lsh PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/include
 )
+
+add_executable(test_hypercube
+    tests/test_hypercube.cpp
+    src/hypercube.cpp
+    src/ranking.cpp    
+    src/distance.cpp    
+)
+target_include_directories(test_hypercube PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)

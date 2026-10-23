@@ -20,6 +20,7 @@ src/kmeans.cpp \
 src/exact_search.cpp \
 src/representation.cpp \
 src/lsh.cpp \
+src/hypercube.cpp \
 
 OBJ = $(SRC:.cpp=.o)
 
