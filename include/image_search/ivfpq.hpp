@@ -9,5 +9,6 @@ namespace image_search {
     std::vector<std::vector<std::vector<double>>> build_pq_subspaces(const std::vector<std::vector<double>>& database, int M);
 
     std::vector<cv::Mat> train_pq_codebooks(const std::vector<std::vector<std::vector<double>>>& subspaces, int codebook_size, unsigned seed);
-    
+
+    std::vector<std::size_t> encode_pq_vector(const std::vector<double>& vector, const std::vector<cv::Mat>& codebooks); 
 }

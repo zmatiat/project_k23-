@@ -1,7 +1,9 @@
 #include "image_search/ivfflat.hpp"
 #include "image_search/ivfpq.hpp"
 #include "image_search/kmeans.hpp"
+#include "image_search/distance.hpp"
 #include <stdexcept>
+#include <limits>
 
 namespace image_search {
 std::vector<std::vector<double>> split_vectors(const std::vector<double>& vectors, int M) {
@@ -93,6 +95,48 @@ std::vector<cv::Mat> train_pq_codebooks(const std::vector<std::vector<std::vecto
         codebooks.push_back(centers);
     }
     return codebooks;
+}
+
+std::vector<std::size_t> encode_pq_vector(const std::vector<double>& vector, const std::vector<cv::Mat>& codebooks) {
+    if (vector.empty()) {
+        throw std::invalid_argument("PQ vector is empty");
+    }
+    if (codebooks.empty()) {
+        throw std::invalid_argument("PQ codebooks are empty");
+    }
+    const int M = static_cast<int>(codebooks.size());
+    auto subvectors = split_vectors(vector, M);
+
+    std::vector<std::size_t> code;
+    code.reserve(codebooks.size());
+
+    for (std::size_t m = 0; m < codebooks.size(); ++m) {
+        const cv::Mat& codebook = codebooks[m];
+        if (codebook.empty()) {
+            throw std::invalid_argument("PQ codebook is empty");
+        }
+        if (codebook.cols != static_cast<int>(subvectors[m].size())) {
+            throw std::invalid_argument("PQ subvector and codebook dimensions do not match");
+        }
+
+        double best_distance = std::numeric_limits<double>::max();
+        std::size_t best_centroid = 0;
+
+        for (int c = 0; c < codebook.rows; ++c) {
+            std::vector<double> centroid(subvectors[m].size());
+            for (std::size_t j = 0; j < subvectors[m].size(); ++j) {
+                centroid[j] = static_cast<double>(codebook.at<float>(c, static_cast<int>(j)));
+            }
+            double distance = euclidean_distance(subvectors[m], centroid);
+            if (distance < best_distance) {
+                best_distance = distance;
+                best_centroid = static_cast<std::size_t>(c);
+            }
+        }
+        code.push_back(best_centroid);
+    }
+
+    return code;
 }
 
 }

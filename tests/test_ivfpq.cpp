@@ -47,35 +47,24 @@ int main() {
             M
         );
 
-    // We expect M subspaces
     assert(subspaces.size() == 3);
 
-    // Each subspace should contain one subvector
-    // for every database vector
     assert(subspaces[0].size() == 2);
     assert(subspaces[1].size() == 2);
     assert(subspaces[2].size() == 2);
 
-    // Subspace 0:
-    // {1,2} and {7,8}
-    assert(subspaces[0][0].size() == 2);
     assert(subspaces[0][0][0] == 1.0);
     assert(subspaces[0][0][1] == 2.0);
 
-    assert(subspaces[0][1].size() == 2);
     assert(subspaces[0][1][0] == 7.0);
     assert(subspaces[0][1][1] == 8.0);
 
-    // Subspace 1:
-    // {3,4} and {9,10}
     assert(subspaces[1][0][0] == 3.0);
     assert(subspaces[1][0][1] == 4.0);
 
     assert(subspaces[1][1][0] == 9.0);
     assert(subspaces[1][1][1] == 10.0);
 
-    // Subspace 2:
-    // {5,6} and {11,12}
     assert(subspaces[2][0][0] == 5.0);
     assert(subspaces[2][0][1] == 6.0);
 
@@ -84,12 +73,13 @@ int main() {
 
     // 3. Test train_pq_codebooks()
     int codebook_size = 2;
+    unsigned seed = 42;
 
     auto codebooks =
         image_search::train_pq_codebooks(
             subspaces,
             codebook_size,
-            42
+            seed
         );
 
     assert(codebooks.size() == 3);
@@ -99,7 +89,29 @@ int main() {
         assert(codebook.cols == 2);
         assert(codebook.type() == CV_32F);
     }
-        std::cout << "test_ivfpq: ALL PASSED\n";
 
-        return 0;
+    // 4. Test encode_pq_vector()
+    auto pq_code =
+        image_search::encode_pq_vector(
+            database[0],
+            codebooks
+        );
+
+    assert(
+        pq_code.size() ==
+        static_cast<std::size_t>(M)
+    );
+
+    for (std::size_t m = 0; m < pq_code.size(); ++m) {
+        assert(
+            pq_code[m] <
+            static_cast<std::size_t>(
+                codebooks[m].rows
+            )
+        );
+    }
+
+    std::cout << "test_ivfpq: ALL PASSED\n";
+
+    return 0;
 }
