@@ -4,6 +4,7 @@
 #include "image_search/distance.hpp"
 #include <stdexcept>
 #include <limits>
+#include <algorithm>
 
 namespace image_search {
 std::vector<std::vector<double>> split_vectors(const std::vector<double>& vectors, int M) {
@@ -143,7 +144,6 @@ std::vector<std::vector<std::size_t>> encode_pq_database(const std::vector<std::
     if (database.empty()) {
         throw std::invalid_argument("PQ database is empty");
     }
-
     if (codebooks.empty()) {
         throw std::invalid_argument("PQ codebooks are empty");
     }
@@ -157,4 +157,58 @@ std::vector<std::vector<std::size_t>> encode_pq_database(const std::vector<std::
 
     return codes;
 }
+
+double pq_distance(const std::vector<double>& query, const std::vector<std::size_t>& code, const std::vector<cv::Mat>& codebooks) {
+    if (codebooks.empty()) {
+        throw std::invalid_argument("PQ codebooks are empty");
+    }
+    if (code.size() != codebooks.size()) {
+        throw std::invalid_argument("PQ code size does not match codebooks");
+    }
+    auto query_parts = split_vectors(query, static_cast<int>(codebooks.size()));
+    double total_distance = 0.0;
+    for (std::size_t m = 0; m < codebooks.size(); ++m) {
+        const cv::Mat& codebook = codebooks[m];
+        if (code[m] >= static_cast<std::size_t>(codebook.rows)) {
+            throw std::invalid_argument("Invalid PQ centroid index");
+        }
+        std::vector<double> centroid(query_parts[m].size());
+        for (std::size_t j = 0; j < centroid.size(); ++j) {
+            centroid[j] = static_cast<double>(codebook.at<float>(static_cast<int>(code[m]), static_cast<int>(j)));
+        }
+        double d = euclidean_distance(query_parts[m], centroid);
+        total_distance += d * d;
+    }
+
+    return total_distance;
+}
+
+std::vector<RankedResult> rank_ivfpq_candidates(const std::vector<double>& query, const std::vector<std::vector<std::size_t>>& database_codes, const std::vector<std::size_t>& candidates, const std::vector<cv::Mat>& codebooks, std::size_t top_k) {
+    std::vector<RankedResult> results;
+    for (std::size_t index : candidates) {
+        if (index >= database_codes.size()) {
+            throw std::invalid_argument("Invalid IVFPQ candidate index");
+        }
+        double distance =
+            pq_distance(query, database_codes[index], codebooks);
+        results.push_back({index, distance});
+    }
+    std::sort(results.begin(), results.end(), [](const RankedResult& a, const RankedResult& b) {
+        return a.distance < b.distance;
+    }
+    );
+    if (results.size() > top_k) {
+        results.resize(top_k);
+    }
+
+    return results;
+}
+
+std::vector<RankedResult> ivfpq_search(const std::vector<double>& query, const std::vector<std::vector<std::size_t>>& database_codes, const cv::Mat& ivf_centers, const std::vector<std::vector<std::size_t>>& inverted_lists, const std::vector<cv::Mat>& codebooks, int nprobe, std::size_t top_k) {
+    auto nearest_clusters = find_nearest_clusters(query, ivf_centers, nprobe);
+    auto candidates = collect_candidates(nearest_clusters, inverted_lists);
+    return rank_ivfpq_candidates(query, database_codes, candidates, codebooks, top_k);
+}
+
+
 }

@@ -1,4 +1,5 @@
 #include "image_search/ivfpq.hpp"
+#include "image_search/ivfflat.hpp"
 
 #include <cassert>
 #include <iostream>
@@ -137,6 +138,70 @@ int main() {
                 )
             );
         }
+    }
+
+    // 6. Test pq_distance()
+    double distance =
+        image_search::pq_distance(
+            database[0],
+            database_codes[0],
+            codebooks
+        );
+
+    assert(distance >= 0.0);
+
+    // 7. Build IVF part
+    int kclusters = 2;
+
+    cv::Mat ivf_centers =
+        image_search::build_ivfflat_centers(
+            database,
+            kclusters,
+            seed
+        );
+
+    assert(ivf_centers.rows == kclusters);
+    assert(ivf_centers.cols == 6);
+
+    auto inverted_lists =
+        image_search::build_inverted_lists(
+            database,
+            ivf_centers
+        );
+
+    assert(
+        inverted_lists.size() ==
+        static_cast<std::size_t>(kclusters)
+    );
+
+    // 8. Test IVFPQ search
+    int nprobe = 1;
+    std::size_t top_k = 2;
+
+    auto results =
+        image_search::ivfpq_search(
+            database[0],
+            database_codes,
+            ivf_centers,
+            inverted_lists,
+            codebooks,
+            nprobe,
+            top_k
+        );
+
+    assert(results.size() <= top_k);
+
+    for (const auto& result : results) {
+        assert(result.index < database.size());
+        assert(result.distance >= 0.0);
+    }
+
+    // Results must be sorted by increasing PQ distance
+    for (std::size_t i = 1; i < results.size(); ++i) {
+        assert(
+            results[i - 1].distance <=
+            results[i].distance
+        );
     }
 
     std::cout << "test_ivfpq: ALL PASSED\n";
