@@ -3,6 +3,8 @@
 #include "image_search/distance.hpp"
 #include <limits>
 #include <stdexcept>
+#include <algorithm>
+#include <utility>
 
 namespace image_search {
 
@@ -63,7 +65,46 @@ std::vector<std::vector<std::size_t>> build_inverted_lists(const std::vector<std
         inverted_lists[static_cast<std::size_t>(best_cluster)].push_back(i);
     }
     return inverted_lists;
-
     
 }
+
+std::vector<std::size_t> find_nearest_clusters(const std::vector<double>& query, const cv::Mat& centers, int nprobe) {
+    if (centers.empty()) {
+        throw std::invalid_argument("IVFFlat centers are empty");
+    }
+    if (query.empty()) {
+        throw std::invalid_argument("IVFFlat query is empty");
+    }
+
+    if (centers.cols != static_cast<int>(query.size())) {
+        throw std::invalid_argument("Query and IVFFlat centers have different dimensions");
+    }
+
+    if (nprobe <= 0 || nprobe > centers.rows) {
+        throw std::invalid_argument("Invalid IVFFlat nprobe");
+    }
+    
+    std::vector<std::pair<double, std::size_t>> distances;
+    for (int c = 0; c < centers.rows; ++c) {
+        std::vector<double> center(query.size());
+        for (std::size_t j = 0; j < query.size(); ++j) {
+            center[j] = static_cast<double>(centers.at<float>(c, static_cast<int>(j)));
+        }
+        double distance = euclidean_distance(query, center);
+        distances.push_back({distance, static_cast<std::size_t>(c)});
+    }
+    std::sort(distances.begin(), distances.end(), [](const auto& a, const auto& b) {
+        return a.first < b.first;
+    }
+    );
+
+    std::vector<std::size_t> nearest_clusters;
+
+    for (int i = 0; i < nprobe; ++i) {
+        nearest_clusters.push_back(distances[static_cast<std::size_t>(i)].second);
+    }
+
+    return nearest_clusters;
+}
+
 }

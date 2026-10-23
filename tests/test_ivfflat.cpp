@@ -28,6 +28,58 @@ int main() {
     assert(centers.cols == 3);
     assert(centers.type() == CV_32F);
 
+    auto inverted_lists =
+        image_search::build_inverted_lists(
+            database,
+            centers
+        );
+
+    assert(
+        inverted_lists.size() ==
+        static_cast<std::size_t>(kclusters)
+    );
+
+    std::size_t total_indices = 0;
+
+    for (const auto& list : inverted_lists) {
+        total_indices += list.size();
+    }
+
+    assert(total_indices == database.size());
+
+    std::vector<int> seen(database.size(), 0);
+
+    for (const auto& list : inverted_lists) {
+        for (std::size_t index : list) {
+            assert(index < database.size());
+            seen[index]++;
+        }
+    }
+
+    for (int count : seen) {
+        assert(count == 1);
+    }
+
+    std::vector<double> query = {
+        0.1, 0.2, 0.3
+    };
+
+    int nprobe = 1;
+
+    auto nearest_clusters =
+        image_search::find_nearest_clusters(
+            query,
+            centers,
+            nprobe
+        );
+
+    assert(nearest_clusters.size() == 1);
+
+    assert(
+        nearest_clusters[0] <
+        static_cast<std::size_t>(kclusters)
+    );
+
     std::cout << "test_ivfflat: ALL PASSED\n";
 
     return 0;
