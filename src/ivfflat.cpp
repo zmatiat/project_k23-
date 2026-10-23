@@ -121,4 +121,23 @@ std::vector<std::size_t> collect_candidates(const std::vector<std::size_t>& near
     return candidates;
 
 }
+
+std::vector<RankedResult> rank_ivfflat_candidates(const std::vector<double>& query, const std::vector<std::vector<double>>& database, const std::vector<std::size_t>& candidates, std::size_t top_k) {
+    std::vector<RankedResult> results;
+    for (std::size_t candidate_index : candidates) {
+        if (candidate_index >= database.size()) {
+            throw std::invalid_argument("Invalid IVFFlat candidate index");
+        }
+        double distance = euclidean_distance(query, database[candidate_index]);
+        results.push_back({candidate_index, distance});
+    }
+    std::sort(results.begin(), results.end(), [](const RankedResult& a, const RankedResult& b) {
+        return a.distance < b.distance;
+    });
+    if (results.size() > top_k) {
+        results.resize(top_k);
+    }
+    return results;
+}
+
 }

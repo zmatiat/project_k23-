@@ -2,6 +2,7 @@
 #include <opencv2/core.hpp>
 #include <vector>
 #include <cstddef>
+#include "image_search/ranking.hpp"
 
 namespace image_search {
     cv::Mat build_ivfflat_centers(const std::vector<std::vector<double>>& database, int kclusters, unsigned seed);
@@ -11,4 +12,6 @@ namespace image_search {
     std::vector<std::size_t> find_nearest_clusters(const std::vector<double>& query, const cv::Mat& centers, int nprobe);
 
     std::vector<std::size_t> collect_candidates(const std::vector<std::size_t>& nearest_clusters, const std::vector<std::vector<std::size_t>>& inverted_lists);
+
+    std::vector<RankedResult> rank_ivfflat_candidates(const std::vector<double>& query, const std::vector<std::vector<double>>& database, const std::vector<std::size_t>& candidates, std::size_t top_k);
 }

@@ -17,6 +17,7 @@ int main() {
     int kclusters = 2;
     unsigned seed = 42;
 
+    // 1. Build IVFFlat centers
     cv::Mat centers =
         image_search::build_ivfflat_centers(
             database,
@@ -28,6 +29,7 @@ int main() {
     assert(centers.cols == 3);
     assert(centers.type() == CV_32F);
 
+    // 2. Build inverted lists
     auto inverted_lists =
         image_search::build_inverted_lists(
             database,
@@ -47,6 +49,7 @@ int main() {
 
     assert(total_indices == database.size());
 
+    // Check that every database vector appears exactly once
     std::vector<int> seen(database.size(), 0);
 
     for (const auto& list : inverted_lists) {
@@ -60,6 +63,7 @@ int main() {
         assert(count == 1);
     }
 
+    // 3. Query and nearest clusters
     std::vector<double> query = {
         0.1, 0.2, 0.3
     };
@@ -85,6 +89,7 @@ int main() {
         );
     }
 
+    // 4. Collect candidates
     auto candidates =
         image_search::collect_candidates(
             nearest_clusters,
@@ -102,6 +107,32 @@ int main() {
 
     for (std::size_t index : candidates) {
         assert(index < database.size());
+    }
+
+    // 5. Rank candidates and keep top-k
+    std::size_t top_k = 2;
+
+    auto results =
+        image_search::rank_ivfflat_candidates(
+            query,
+            database,
+            candidates,
+            top_k
+        );
+
+    assert(results.size() <= top_k);
+
+    // Check that returned indices are valid database indices
+    for (const auto& result : results) {
+        assert(result.index < database.size());
+    }
+
+    // Check that results are sorted by increasing distance
+    for (std::size_t i = 1; i < results.size(); ++i) {
+        assert(
+            results[i - 1].distance <=
+            results[i].distance
+        );
     }
 
     std::cout << "test_ivfflat: ALL PASSED\n";
