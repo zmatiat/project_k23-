@@ -1,5 +1,6 @@
 #include "image_search/ivfflat.hpp"
 #include "image_search/ivfpq.hpp"
+#include "image_search/kmeans.hpp"
 #include <stdexcept>
 
 namespace image_search {
@@ -57,19 +58,41 @@ std::vector<std::vector<std::vector<double>>> build_pq_subspaces(const std::vect
 
 }
 
+std::vector<cv::Mat> train_pq_codebooks(const std::vector<std::vector<std::vector<double>>>& subspaces, int codebook_size, unsigned seed) {
+    if (subspaces.empty()) {
+        throw std::invalid_argument("PQ subspaces are empty");
+    }
+    if (codebook_size <= 0) {
+        throw std::invalid_argument("PQ codebook size must be positive");
+    }
 
+    std::vector<cv::Mat> codebooks;
+    for (const auto& subspace : subspaces) {
+        if (subspace.empty()) {
+            throw std::invalid_argument("PQ subspace is empty");
+        }
+        if (codebook_size > static_cast<int>(subspace.size())) {
+            throw std::invalid_argument("PQ codebook size cannot exceed number of training vectors");
+        }
+        const std::size_t dims = subspace[0].size();
 
+        if (dims == 0) {
+            throw std::invalid_argument("PQ subvectors have zero dimension");
+        }
 
-
-
-
-
-
-
-
-
-
-
-
+        cv::Mat training_data(static_cast<int>(subspace.size()), static_cast<int>(dims), CV_32F);
+        for (std::size_t i = 0; i < subspace.size(); ++i) {
+            if (subspace[i].size() != dims) {
+                throw std::invalid_argument("PQ subvectors must have the same dimension");
+            }
+            for (std::size_t j = 0; j < dims; ++j) {
+                training_data.at<float>(static_cast<int>(i), static_cast<int>(j)) = static_cast<float>(subspace[i][j]);
+            }
+        }
+        cv::Mat centers = train_kmeans(training_data, codebook_size, seed, 50);
+        codebooks.push_back(centers);
+    }
+    return codebooks;
+}
 
 }

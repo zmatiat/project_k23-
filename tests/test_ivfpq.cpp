@@ -82,7 +82,24 @@ int main() {
     assert(subspaces[2][1][0] == 11.0);
     assert(subspaces[2][1][1] == 12.0);
 
-    std::cout << "test_ivfpq: ALL PASSED\n";
+    // 3. Test train_pq_codebooks()
+    int codebook_size = 2;
 
-    return 0;
+    auto codebooks =
+        image_search::train_pq_codebooks(
+            subspaces,
+            codebook_size,
+            42
+        );
+
+    assert(codebooks.size() == 3);
+
+    for (const auto& codebook : codebooks) {
+        assert(codebook.rows == codebook_size);
+        assert(codebook.cols == 2);
+        assert(codebook.type() == CV_32F);
+    }
+        std::cout << "test_ivfpq: ALL PASSED\n";
+
+        return 0;
 }
