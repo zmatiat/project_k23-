@@ -73,12 +73,36 @@ int main() {
             nprobe
         );
 
-    assert(nearest_clusters.size() == 1);
-
     assert(
-        nearest_clusters[0] <
-        static_cast<std::size_t>(kclusters)
+        nearest_clusters.size() ==
+        static_cast<std::size_t>(nprobe)
     );
+
+    for (std::size_t cluster_id : nearest_clusters) {
+        assert(
+            cluster_id <
+            static_cast<std::size_t>(kclusters)
+        );
+    }
+
+    auto candidates =
+        image_search::collect_candidates(
+            nearest_clusters,
+            inverted_lists
+        );
+
+    std::size_t expected_candidates = 0;
+
+    for (std::size_t cluster_id : nearest_clusters) {
+        expected_candidates +=
+            inverted_lists[cluster_id].size();
+    }
+
+    assert(candidates.size() == expected_candidates);
+
+    for (std::size_t index : candidates) {
+        assert(index < database.size());
+    }
 
     std::cout << "test_ivfflat: ALL PASSED\n";
 

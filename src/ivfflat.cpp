@@ -107,4 +107,18 @@ std::vector<std::size_t> find_nearest_clusters(const std::vector<double>& query,
     return nearest_clusters;
 }
 
+std::vector<std::size_t> collect_candidates(const std::vector<std::size_t>& nearest_clusters, const std::vector<std::vector<std::size_t>>& inverted_lists) {
+    std::vector<std::size_t> candidates;
+    for (std::size_t cluster_id : nearest_clusters) {
+        if (cluster_id >= inverted_lists.size()) {
+            throw std::invalid_argument("Invalid IVFFlat cluster index");
+        }
+        const auto& list = inverted_lists[cluster_id];
+        for (std::size_t database_index : list) {
+            candidates.push_back(database_index);
+        }
+    }
+    return candidates;
+
+}
 }
