@@ -21,6 +21,7 @@ src/exact_search.cpp \
 src/representation.cpp \
 src/lsh.cpp \
 src/hypercube.cpp \
+src/ivfflat.cpp \
 
 OBJ = $(SRC:.cpp=.o)
 
