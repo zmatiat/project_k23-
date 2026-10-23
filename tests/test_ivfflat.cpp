@@ -135,6 +135,35 @@ int main() {
         );
     }
 
+    auto search_results = image_search::ivfflat_search(
+        query,
+        database,
+        centers,
+        inverted_lists,
+        nprobe,
+        top_k
+    );
+
+    assert(results.size() <= top_k);
+
+    for (const auto& result : results) {
+        assert(result.index < database.size());
+    }
+
+    for (std::size_t i = 1; i < results.size(); ++i) {
+        assert(
+            results[i - 1].distance <=
+            results[i].distance
+        );
+    }
+
+    assert(search_results.size() == results.size());
+
+    for (std::size_t i = 0; i < results.size(); ++i) {
+        assert(search_results[i].index == results[i].index);
+        assert(search_results[i].distance == results[i].distance);
+    }
+
     std::cout << "test_ivfflat: ALL PASSED\n";
 
     return 0;

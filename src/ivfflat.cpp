@@ -140,4 +140,10 @@ std::vector<RankedResult> rank_ivfflat_candidates(const std::vector<double>& que
     return results;
 }
 
+std::vector<RankedResult> ivfflat_search(const std::vector<double>& query, const std::vector<std::vector<double>>& database, const cv::Mat& centers, const std::vector<std::vector<std::size_t>>& inverted_lists, int nprobe, std::size_t top_k) {
+    auto nearest_clusters = find_nearest_clusters(query, centers, nprobe);
+    auto candidates = collect_candidates(nearest_clusters, inverted_lists);
+    return rank_ivfflat_candidates(query, database, candidates, top_k);
+}
+
 }
