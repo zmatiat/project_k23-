@@ -139,4 +139,22 @@ std::vector<std::size_t> encode_pq_vector(const std::vector<double>& vector, con
     return code;
 }
 
+std::vector<std::vector<std::size_t>> encode_pq_database(const std::vector<std::vector<double>>& database, const std::vector<cv::Mat>& codebooks) {
+    if (database.empty()) {
+        throw std::invalid_argument("PQ database is empty");
+    }
+
+    if (codebooks.empty()) {
+        throw std::invalid_argument("PQ codebooks are empty");
+    }
+
+    std::vector<std::vector<std::size_t>> codes;
+    codes.reserve(database.size());
+
+    for (const auto& vector : database) {
+        codes.push_back(encode_pq_vector(vector, codebooks));
+    }
+
+    return codes;
+}
 }

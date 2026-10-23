@@ -5,7 +5,7 @@
 #include <vector>
 
 int main() {
-    // 1. Test split_vector()
+    // 1. Test split_vectors()
     std::vector<double> v = {
         1.0, 2.0,
         3.0, 4.0,
@@ -109,6 +109,34 @@ int main() {
                 codebooks[m].rows
             )
         );
+    }
+
+    // 5. Test encode_pq_database()
+    auto database_codes =
+        image_search::encode_pq_database(
+            database,
+            codebooks
+        );
+
+    assert(
+        database_codes.size() ==
+        database.size()
+    );
+
+    for (const auto& code : database_codes) {
+        assert(
+            code.size() ==
+            static_cast<std::size_t>(M)
+        );
+
+        for (std::size_t m = 0; m < code.size(); ++m) {
+            assert(
+                code[m] <
+                static_cast<std::size_t>(
+                    codebooks[m].rows
+                )
+            );
+        }
     }
 
     std::cout << "test_ivfpq: ALL PASSED\n";
