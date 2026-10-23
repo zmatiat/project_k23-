@@ -5,6 +5,7 @@
 #include <vector>
 
 int main() {
+    // 1. Test split_vector()
     std::vector<double> v = {
         1.0, 2.0,
         3.0, 4.0,
@@ -14,7 +15,10 @@ int main() {
     int M = 3;
 
     auto subvectors =
-        image_search::split_vectors(v, M);
+        image_search::split_vectors(
+            v,
+            M
+        );
 
     assert(subvectors.size() == 3);
 
@@ -30,6 +34,53 @@ int main() {
 
     assert(subvectors[2][0] == 5.0);
     assert(subvectors[2][1] == 6.0);
+
+    // 2. Test build_pq_subspaces()
+    std::vector<std::vector<double>> database = {
+        {1.0, 2.0, 3.0, 4.0, 5.0, 6.0},
+        {7.0, 8.0, 9.0, 10.0, 11.0, 12.0}
+    };
+
+    auto subspaces =
+        image_search::build_pq_subspaces(
+            database,
+            M
+        );
+
+    // We expect M subspaces
+    assert(subspaces.size() == 3);
+
+    // Each subspace should contain one subvector
+    // for every database vector
+    assert(subspaces[0].size() == 2);
+    assert(subspaces[1].size() == 2);
+    assert(subspaces[2].size() == 2);
+
+    // Subspace 0:
+    // {1,2} and {7,8}
+    assert(subspaces[0][0].size() == 2);
+    assert(subspaces[0][0][0] == 1.0);
+    assert(subspaces[0][0][1] == 2.0);
+
+    assert(subspaces[0][1].size() == 2);
+    assert(subspaces[0][1][0] == 7.0);
+    assert(subspaces[0][1][1] == 8.0);
+
+    // Subspace 1:
+    // {3,4} and {9,10}
+    assert(subspaces[1][0][0] == 3.0);
+    assert(subspaces[1][0][1] == 4.0);
+
+    assert(subspaces[1][1][0] == 9.0);
+    assert(subspaces[1][1][1] == 10.0);
+
+    // Subspace 2:
+    // {5,6} and {11,12}
+    assert(subspaces[2][0][0] == 5.0);
+    assert(subspaces[2][0][1] == 6.0);
+
+    assert(subspaces[2][1][0] == 11.0);
+    assert(subspaces[2][1][1] == 12.0);
 
     std::cout << "test_ivfpq: ALL PASSED\n";
 

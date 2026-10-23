@@ -22,4 +22,54 @@ std::vector<std::vector<double>> split_vectors(const std::vector<double>& vector
     }
     return subvectors;
 }
+
+std::vector<std::vector<std::vector<double>>> build_pq_subspaces(const std::vector<std::vector<double>>& database, int M) {
+    if (database.empty()) {
+        throw std::invalid_argument("PQ database is empty");
+    }
+    if (M <= 0) {
+        throw std::invalid_argument("PQ M must be positive");
+    }
+
+    const std::size_t dims = database[0].size();
+
+    if (dims == 0) {
+        throw std::invalid_argument("PQ vectors have zero dimension");
+    }
+
+    if (dims % static_cast<std::size_t>(M) != 0) {
+        throw std::invalid_argument("Vector dimension must be divisible by M");
+    }
+
+    std::vector<std::vector<std::vector<double>>> pq_subspaces(static_cast<std::size_t>(M));
+
+    for (const auto& vector : database) {
+        if (vector.size() != dims) {
+            throw std::invalid_argument("All PQ vectors must have the same dimension");
+        }
+        auto parts = split_vectors(vector, M);
+        for (int i = 0; i < M; ++i) {
+            pq_subspaces[static_cast<std::size_t>(i)].push_back(parts[static_cast<std::size_t>(i)]);
+        }
+    }
+
+    return pq_subspaces;
+
+}
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 }
