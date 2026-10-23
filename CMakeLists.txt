@@ -23,6 +23,7 @@ add_executable(image_search
     src/lsh.cpp
     src/hypercube.cpp
     src/ivfflat.cpp
+    src/ivfpq.cpp
     #Here i will add more cpp files after creating them 
 )
 
@@ -188,6 +189,23 @@ add_executable(test_ivfflat
 target_include_directories(test_ivfflat PRIVATE include)
 
 target_link_libraries(test_ivfflat PRIVATE
+    ${OpenCV_LIBS}
+    Eigen3::Eigen
+)
+
+add_executable(test_ivfpq
+    tests/test_ivfpq.cpp
+    src/ivfpq.cpp
+    src/ivfflat.cpp
+    src/kmeans.cpp
+    src/distance.cpp
+)
+
+target_include_directories(test_ivfpq PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/include
+)
+
+target_link_libraries(test_ivfpq PRIVATE
     ${OpenCV_LIBS}
     Eigen3::Eigen
 )
