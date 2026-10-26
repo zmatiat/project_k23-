@@ -3,6 +3,7 @@
 #include <sstream>
 #include <stdexcept>
 #include <algorithm>
+#include <cctype> 
 
 namespace image_search {
 namespace{
@@ -12,7 +13,19 @@ namespace{
         if (s == "test")       return DatasetType::Test;
         throw std::runtime_error("Unknown dataset type: " + s);
     }
+    //helper function to sort files im2.jpg before im10.jpg 
+    bool natural_sort(const std::filesystem::path& a, const std::filesystem::path& b) {
+        std::string sa = a.filename().string();
+        std::string sb = b.filename().string();
+        std::string num_a, num_b;
+        for (char c : sa) if (isdigit(c)) num_a += c; else if (!num_a.empty()) break;
+        for (char c : sb) if (isdigit(c)) num_b += c; else if (!num_b.empty()) break;
+        
+        if (num_a.length() != num_b.length()) return num_a.length() < num_b.length();
+        return num_a < num_b;
+    }
 }
+
 
 Dataset::Dataset(const std::filesystem::path& hpatches_root,
                  const std::filesystem::path& split_file) {
@@ -87,6 +100,34 @@ std::vector<const Sequence*> Dataset::with_type(DatasetType type) const {
         }
     }
     return result;
+}
+
+std::vector<std::filesystem::path> Dataset::get_mirflickr_paths(
+    const std::filesystem::path& mir_root, int D) const {
+    
+    std::vector<std::filesystem::path> all_paths;
+
+    if (!std::filesystem::exists(mir_root)) {
+        throw std::runtime_error("MIRFlickr root does not exist: " + mir_root.string());
+    }
+
+    // collect all .jpg and .png files in the directory
+    for (const auto& entry : std::filesystem::directory_iterator(mir_root)) {
+        const auto p = entry.path();
+        if (p.extension() == ".jpg" || p.extension() == ".png") {
+            all_paths.push_back(p);
+        }
+    }
+
+    //sort the paths naturally (im2.jpg before im10.jpg)
+    std::sort(all_paths.begin(), all_paths.end(), natural_sort);
+
+    // return the first D paths (or all if there are fewer than D)
+    if (all_paths.size() > static_cast<size_t>(D)) {
+        all_paths.resize(D);
+    }
+
+    return all_paths;
 }
 
 } // namespace image_search
