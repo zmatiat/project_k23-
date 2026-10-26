@@ -2,6 +2,8 @@
 #include <string>
 #include "image_search/dataset.hpp"
 #include "image_search/sift_extract.hpp"
+#include "image_search/descriptor_pool.hpp"
+#include "image_search/kmeans.hpp"
 
 int main(int argc, char* argv[]) {
     int D = 0;
@@ -114,6 +116,7 @@ int main(int argc, char* argv[]) {
 
     // Get training sequences
     auto training_sequences = dataset.with_type(image_search::DatasetType::Train);
+    
     std::cout << "Training sequences loaded: " << training_sequences.size() << '\n'; 
 
     if (training_sequences.empty()) {
@@ -121,15 +124,29 @@ int main(int argc, char* argv[]) {
         return 1;
     }
 
-    // Load the first training image
-    cv::Mat training_image = image_search::load_image(training_sequences[0]->images[0]);
+    // Validate training parameters
+    if (S <= 0 || vocab <= 0) {
+        std::cerr << "Error: S and vocab must be positive.\n";
+        return 1;
+    }
 
-    // Extract SIFT descriptors
-    cv::Mat descriptors = image_search::extract_sift(training_image);
+    //Collect SIFT descriptors from training images
+    std::cout << "Collecting training descriptors...\n";
 
-    std::cout << "SIFT descriptors extracted: " << descriptors.rows << '\n';
-    std::cout << "Descriptor dimensions: " << descriptors.cols << '\n';
+    cv::Mat training_descriptors = image_search::collect_descriptors(dataset, S, seed);
 
+    std::cout << "Total training descriptors: " << training_descriptors.rows << '\n';
+    
+    std::cout << "Descriptor dimensions: " << training_descriptors.cols << '\n';
+
+    // Train visual vocabulary
+    std::cout << "Training k-means vocabulary...\n";
+
+    cv::Mat centers = image_search::train_kmeans(training_descriptors, vocab, seed);
+
+    std::cout << "Vocabulary centers: " << centers.rows << '\n';
+
+    std::cout << "Center dimensions: " << centers.cols << '\n';
 
 
     // debug print
