@@ -1,6 +1,7 @@
 #include <iostream>
 #include <string>
 #include "image_search/dataset.hpp"
+#include "image_search/sift_extract.hpp"
 
 int main(int argc, char* argv[]) {
     int D = 0;
@@ -108,12 +109,28 @@ int main(int argc, char* argv[]) {
         return 1;
     }
 
-    //Load HPatches dataset
+    // Load HPatches dataset
     image_search::Dataset dataset(hp, split);
 
-    //Get training sequences
+    // Get training sequences
     auto training_sequences = dataset.with_type(image_search::DatasetType::Train);
     std::cout << "Training sequences loaded: " << training_sequences.size() << '\n'; 
+
+    if (training_sequences.empty()) {
+        std::cerr << "Error: No training sequences found in the dataset.\n";
+        return 1;
+    }
+
+    // Load the first training image
+    cv::Mat training_image = image_search::load_image(training_sequences[0]->images[0]);
+
+    // Extract SIFT descriptors
+    cv::Mat descriptors = image_search::extract_sift(training_image);
+
+    std::cout << "SIFT descriptors extracted: " << descriptors.rows << '\n';
+    std::cout << "Descriptor dimensions: " << descriptors.cols << '\n';
+
+
 
     // debug print
     std::cout << "D: " << D << '\n';
