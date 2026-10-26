@@ -1,5 +1,18 @@
 #include <iostream>
 #include <string>
+#include <vector>
+#include <algorithm>
+#include <memory>
+#include "image_search/dataset.hpp"
+#include "image_search/sift_extract.hpp"
+#include "image_search/descriptor_pool.hpp"
+#include "image_search/kmeans.hpp"
+#include "image_search/representation.hpp"
+#include "image_search/exact_search.hpp"
+#include "image_search/lsh.hpp"
+#include "image_search/hypercube.hpp"
+#include "image_search/ivfflat.hpp"
+#include "image_search/ivfpq.hpp"
 
 int main(int argc, char* argv[]) {
     int D = 0;
@@ -84,8 +97,8 @@ int main(int argc, char* argv[]) {
         }
     }
 
-    if (!set.empty() &&  set != "validation" && set != "test") {
-        std::cerr << "Error: Invalid value for -set. Must be validation or test.\n";
+    if (set != "validation" && set != "test") {
+        std::cerr << "Error: -set must be validation or test.\n";
         return 1;
     }
 
@@ -100,6 +113,276 @@ int main(int argc, char* argv[]) {
         } else if (method == "ivfpq") {
             M = 16;
         } 
+    }
+
+    if (hp.empty() || split.empty()) {
+        std::cerr << "Error: -hp and -split are required. \n";
+        return 1;
+    }
+
+    // Load HPatches dataset
+    image_search::Dataset dataset(hp, split);
+
+    // Get training sequences
+    auto training_sequences = dataset.with_type(image_search::DatasetType::Train);
+    std::cout << "Training sequences loaded: " << training_sequences.size() << '\n'; 
+
+    if (training_sequences.empty()) {
+        std::cerr << "Error: No training sequences found in the dataset.\n";
+        return 1;
+    }
+
+    // Validate training parameters
+    if (S <= 0 || vocab <= 0) {
+        std::cerr << "Error: S and vocab must be positive.\n";
+        return 1;
+    }
+
+    //Collect SIFT descriptors from training images
+    std::cout << "Collecting training descriptors...\n";
+    cv::Mat training_descriptors = image_search::collect_descriptors(dataset, S, seed);
+
+    std::cout << "Total training descriptors: " << training_descriptors.rows << '\n';
+    std::cout << "Descriptor dimensions: " << training_descriptors.cols << '\n';
+
+    // Train visual vocabulary
+    std::cout << "Training k-means vocabulary...\n";
+    cv::Mat centers = image_search::train_kmeans(training_descriptors, vocab, seed);
+
+    std::cout << "Vocabulary centers: " << centers.rows << '\n';
+    std::cout << "Center dimensions: " << centers.cols << '\n';
+
+    // Select validation or test dayaset
+    image_search::DatasetType evaluation_type;
+    if (set == "validation") {
+        evaluation_type = image_search::DatasetType::Validation;
+    } else {
+        evaluation_type = image_search::DatasetType::Test;
+    }
+
+    // Get sequences for the selected set
+    auto evaluation_sequences = dataset.with_type(evaluation_type);
+
+    if (evaluation_sequences.empty()) {
+        std::cerr << "Error: No validation sequences found.\n";
+        return 1;
+    }
+
+    std::cout << "Evaluation set: " << set << '\n';
+    std::cout << "Evaluation sequences: " << evaluation_sequences.size() << '\n';
+
+
+    // Remaining images (I2 to I6) are the database
+    std::vector<std::vector<double>> database_vectors;
+    std::vector<std::filesystem::path> database_paths;
+
+    for (const auto* query_sequence : evaluation_sequences) {
+        if (query_sequence->images.size() != 6) {
+            std::cerr << "Error: Expected 6 images in sequence. " << query_sequence->name << '\n';
+            return 1;
+        }
+
+        for (size_t i = 1; i < query_sequence->images.size(); ++i) {
+            cv::Mat image = image_search::load_image(query_sequence->images[i]);
+            std::vector<double> image_vector = image_search::compute_image_vector(image, centers);
+            database_vectors.push_back(image_vector);
+            database_paths.push_back(query_sequence->images[i]);
+        }
+    }
+
+    // Add MIRFlickr distractor image
+    if (D < 0 || D > 25000) {
+        std::cerr << "Error: Invalid D value.\n";
+        return 1;
+    }
+
+    if (D > 0) {
+        if (mir.empty()) {
+            std::cerr << "Error: MIRFlickr path is required.\n";
+            return 1;
+        }
+        int mir_count = 0;
+        for (int id = 1; id <= 25000 && mir_count < D; ++id) {
+            std::filesystem::path image_path = std::filesystem::path(mir) / ("im" + std::to_string(id) + ".jpg");
+            if (!std::filesystem::exists(image_path)) {
+                continue;
+            }
+
+            cv::Mat image = image_search::load_image(image_path);
+            std::vector<double> image_vector = image_search::compute_image_vector(image, centers);
+
+            // Skip images without SIFT descriptors
+            bool no_descriptors = std::all_of(image_vector.begin(), image_vector.end(), [](double val) { return val == 0.0; });
+            if (no_descriptors) {
+                continue;
+            }
+
+            database_vectors.push_back(image_vector);
+            database_paths.push_back(image_path);
+            ++mir_count;
+        }
+        if (mir_count < D) {
+            std::cerr << "Error: Could not collect " << D << " valid MIRFlickr images.\n";
+            return 1;
+        }
+        std::cout << "MIRFlickr images added: " << mir_count << '\n';
+    }
+
+    std::cout << "Database images: " << database_vectors.size() << '\n';
+
+    // Build LSH index once for the entire database
+    std::unique_ptr<image_search::LSH> lsh_index;
+
+    if (method == "lsh") {
+        if (database_vectors.empty() || k <= 0 || L <= 0 || w <= 0.0) {
+            std::cerr << "Error: Invalid LSH parameters.\n";
+            return 1;
+        }
+
+        int dims = static_cast<int>(database_vectors[0].size());
+        int num_vectors = static_cast<int>(database_vectors.size());
+
+        lsh_index = std::make_unique<image_search::LSH>(k, L, w, dims, num_vectors, static_cast<unsigned int>(seed));
+
+        lsh_index->build(database_vectors);
+        std::cout << "LSH index built successfully.\n";
+    }
+
+    // Build Hypercube index once for the entire database
+    std::unique_ptr<image_search::Hypercube> hypercube_index;
+
+    if (method == "hypercube") {
+        if (database_vectors.empty() || kproj <= 0 || w <= 0.0 || M <= 0 || probes <= 0) {
+            std::cerr << "Error: Invalid Hypercube parameters.\n";
+            return 1;
+        }
+
+        int dims = static_cast<int>(database_vectors[0].size());
+        hypercube_index = std::make_unique<image_search::Hypercube>(kproj, w, dims, static_cast<unsigned int>(seed));
+        hypercube_index->build(database_vectors);
+
+        std::cout << "Hypercube index built successfully.\n";
+    }
+
+    // Build IVFFlat index once for the entire database
+    cv::Mat ivf_centers;
+    std::vector<std::vector<std::size_t>> ivf_lists;
+
+    if (method == "ivfflat") {
+        if (database_vectors.empty() || kclusters <= 0 || kclusters > static_cast<int>(database_vectors.size()) || nprobe <= 0 || nprobe > kclusters) {
+            std::cerr << "Error: Invalid IVFFlat parameters.\n";
+            return 1;
+        }
+
+        // Train IVFFlat clusters centers
+        ivf_centers = image_search::build_ivfflat_centers(database_vectors, kclusters, static_cast<unsigned int>(seed));
+
+        // Assign database vectors to inverted lists
+        ivf_lists = image_search::build_inverted_lists(database_vectors, ivf_centers);
+
+        std::cout << "IVFFlat index built successfully.\n";
+        std::cout << "IVFFlat clusters: " << ivf_centers.rows << '\n';
+    }
+
+    // Build IVFPQ index once for the entire database
+    std::vector<cv::Mat> ivfpq_codebooks;
+    std::vector<std::vector<std::size_t>> ivfpq_database_codes;
+
+    if (method == "ivfpq") {
+        if (database_vectors.empty() || database_vectors[0].empty() || kclusters <= 0 || kclusters > static_cast<int>(database_vectors.size()) || nprobe <= 0 || nprobe > kclusters || M <= 0 || database_vectors[0].size() % M != 0 || nbits <= 0 || nbits > 8) {
+            std::cerr << "Error: Invalid IVFPQ parameters.\n";
+            return 1;
+        }
+
+        int codebook_size = 1 << nbits; 
+
+        if (codebook_size > static_cast<int>(database_vectors.size())) {
+            std::cerr << "Error: PQ codebook size exceeds database size.\n";
+            return 1;
+        }
+
+        // Build IVFPQ  clusters
+        ivf_centers = image_search::build_ivfflat_centers(database_vectors, kclusters, static_cast<unsigned int>(seed));
+
+        // Build inverted lists
+        ivf_lists = image_search::build_inverted_lists(database_vectors, ivf_centers);
+
+        // Split database vectors into PQ subspaces
+        auto pq_subspaces = image_search::build_pq_subspaces(database_vectors, M);
+
+        // Train PQ codebooks
+        ivfpq_codebooks = image_search::train_pq_codebooks(pq_subspaces, codebook_size, static_cast<unsigned int>(seed));
+
+        // Encode database vectors
+        ivfpq_database_codes = image_search::encode_pq_database(database_vectors, ivfpq_codebooks);
+
+        std::cout << "IVFPQ index built successfully.\n";
+        std::cout << "IVFPQ clusters: " << ivf_centers.rows << '\n';
+        std::cout << "PQ  subspaces: " << M << '\n';
+        std::cout << "PQ codebook size: " << codebook_size << '\n';
+    }
+
+    // Run Exact Search for all validation queries
+    for (const auto* query_sequence : evaluation_sequences) {
+        // I1 is the query image
+        cv::Mat query_image = image_search::load_image(query_sequence->images[0]);
+
+        // Convert query image to vector
+        std::vector<double> query_vector = image_search::compute_image_vector(query_image, centers);
+
+        std::cout << "\nQuery: " << query_sequence->name << '\n';
+
+        if (method == "exact") {
+            
+            // Exact Search
+            auto results = image_search::exact_search(query_vector, database_vectors, 10);
+            std::cout << "Exact Search Top-10 Results:\n";
+
+            for (const auto& result : results) {
+                std::cout << "Image: " << database_paths[result.index] << ", Distance: " << result.distance << '\n';
+            }
+
+        } else if (method == "lsh") {
+
+            // LSH Search
+            auto results = lsh_index->search(query_vector, database_vectors, 10);
+            std::cout << "LSH Search Top-10 Results:\n";
+
+            for (const auto& result : results) {
+                std::cout << "Image: " << database_paths.at(result.first) << ", Distance: " << result.second << '\n';
+            }
+        
+        } else if (method == "hypercube") {
+            // Hypercube Search
+            auto results = hypercube_index->search(query_vector, database_vectors, M, probes, 10);
+            std::cout << "Hypercube Search Top-10 Results:\n";
+
+            for (const auto& result : results) {
+                std::cout << "Image: " << database_paths.at(result.first) << ", Distance: " << result.second << '\n';
+            }
+        
+        } else if (method == "ivfflat") {
+            // IVFFlat Search
+            auto results = image_search::ivfflat_search(query_vector, database_vectors, ivf_centers, ivf_lists, nprobe, 10);
+            std::cout << "IVFFlat Search Top-10 Results:\n";
+
+            for (const auto& result : results) {
+                std::cout << "Image: " << database_paths.at(result.index) << ", Distance: " << result.distance << '\n';
+            }
+        
+        } else if (method == "ivfpq") {
+            // IVFPQ Search
+            auto results = image_search::ivfpq_search(query_vector, ivfpq_database_codes, ivf_centers, ivf_lists, ivfpq_codebooks, nprobe, 10);
+            std::cout << "IVFPQ Search Top-10 Results:\n";
+
+            for (const auto& result : results) {
+                std::cout << "Image: " << database_paths.at(result.index) << ", Distance: " << result.distance << '\n';
+            }
+        
+        } else {
+            std::cerr << "Error: Serach method not implemented.\n";
+            return 1;
+        }
     }
 
     // debug print
