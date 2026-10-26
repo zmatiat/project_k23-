@@ -28,7 +28,7 @@ public:
     const std::vector<Sequence>& all() const { return sequences_; }
 
     std::vector<const Sequence*> with_type(DatasetType type) const;
-
+    std::vector<std::filesystem::path> get_mirflickr_paths(const std::filesystem::path& mir_root, int D) const;
 //reads the split.txt and scans hpatches 
 //returns a vector of sequences
 //returns everything that belongs to the given dataset type 
