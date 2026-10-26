@@ -1,9 +1,12 @@
 #include <iostream>
 #include <string>
+#include <vector>
 #include "image_search/dataset.hpp"
 #include "image_search/sift_extract.hpp"
 #include "image_search/descriptor_pool.hpp"
 #include "image_search/kmeans.hpp"
+#include "image_search/representation.hpp"
+#include "image_search/exact_search.hpp"
 
 int main(int argc, char* argv[]) {
     int D = 0;
@@ -116,7 +119,6 @@ int main(int argc, char* argv[]) {
 
     // Get training sequences
     auto training_sequences = dataset.with_type(image_search::DatasetType::Train);
-    
     std::cout << "Training sequences loaded: " << training_sequences.size() << '\n'; 
 
     if (training_sequences.empty()) {
@@ -132,22 +134,53 @@ int main(int argc, char* argv[]) {
 
     //Collect SIFT descriptors from training images
     std::cout << "Collecting training descriptors...\n";
-
     cv::Mat training_descriptors = image_search::collect_descriptors(dataset, S, seed);
 
     std::cout << "Total training descriptors: " << training_descriptors.rows << '\n';
-    
     std::cout << "Descriptor dimensions: " << training_descriptors.cols << '\n';
 
     // Train visual vocabulary
     std::cout << "Training k-means vocabulary...\n";
-
     cv::Mat centers = image_search::train_kmeans(training_descriptors, vocab, seed);
 
     std::cout << "Vocabulary centers: " << centers.rows << '\n';
-
     std::cout << "Center dimensions: " << centers.cols << '\n';
 
+    // Get validation sequences
+    auto validation_sequences = dataset.with_type(image_search::DatasetType::Validation);
+
+    if (validation_sequences.empty()) {
+        std::cerr << "Error: No validation sequences found.\n";
+        return 1;
+    }
+
+    // Use the first validation sequence for testing
+    const auto* sequence = validation_sequences[0];
+
+    if (sequence->images.size() != 6) {
+        std::cerr << "Error: Expected 6 images in sequence.\n";
+        return 1;
+    }
+
+    // First image (I1) is the query
+    cv::Mat query_image = image_search::load_image(sequence->images[0]);
+    std::vector<double> query_vector = image_search::compute_image_vector(query_image, centers);
+
+    // Remaining images (I2 to I6) are the database
+    std::vector<std::vector<double>> database_vectors;
+
+    for (size_t i = 1; i < sequence->images.size(); ++i) {
+        cv::Mat image = image_search::load_image(sequence->images[i]);
+        database_vectors.push_back(image_search::compute_image_vector(image, centers));
+    }
+
+    // Run exact search
+    auto results = image_search::exact_search(query_vector, database_vectors, 5);
+    std::cout << "\nExact search results:\n";
+
+    for (const auto& result : results) {
+        std::cout << "Image: " << sequence->images[result.index + 1] << ", Distance: " << result.distance << '\n';
+    }
 
     // debug print
     std::cout << "D: " << D << '\n';
