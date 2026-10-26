@@ -154,32 +154,46 @@ int main(int argc, char* argv[]) {
         return 1;
     }
 
-    // Use the first validation sequence for testing
-    const auto* sequence = validation_sequences[0];
+    std::cout << "Validation sequences: " << validation_sequences.size() << '\n';
 
-    if (sequence->images.size() != 6) {
+    // Use the first validation sequence for the query
+    const auto* query_sequence = validation_sequences[0];
+
+    if (query_sequence->images.size() != 6) {
         std::cerr << "Error: Expected 6 images in sequence.\n";
         return 1;
     }
 
-    // First image (I1) is the query
-    cv::Mat query_image = image_search::load_image(sequence->images[0]);
+    // I1 is the query
+    cv::Mat query_image = image_search::load_image(query_sequence->images[0]);
     std::vector<double> query_vector = image_search::compute_image_vector(query_image, centers);
 
     // Remaining images (I2 to I6) are the database
     std::vector<std::vector<double>> database_vectors;
+    std::vector<std::filesystem::path> database_paths;
 
-    for (size_t i = 1; i < sequence->images.size(); ++i) {
-        cv::Mat image = image_search::load_image(sequence->images[i]);
-        database_vectors.push_back(image_search::compute_image_vector(image, centers));
+    for (const auto* query_sequence : validation_sequences) {
+        if (query_sequence->images.size() != 6) {
+            std::cerr << "Error: Expected 6 images in sequence. " << query_sequence->name << '\n';
+            return 1;
+        }
+
+        for (size_t i = 1; i < query_sequence->images.size(); ++i) {
+            cv::Mat image = image_search::load_image(query_sequence->images[i]);
+            std::vector<double> image_vector = image_search::compute_image_vector(image, centers);
+            database_vectors.push_back(image_vector);
+            database_paths.push_back(query_sequence->images[i]);
+        }
     }
 
-    // Run exact search
-    auto results = image_search::exact_search(query_vector, database_vectors, 5);
-    std::cout << "\nExact search results:\n";
+    std::cout << "Database images: " << database_vectors.size() << '\n';
+
+    // Run exact search n full validation dataabase
+    auto results = image_search::exact_search(query_vector, database_vectors, 10);
+    std ::cout << "\nExact search Top 10 results:\n";
 
     for (const auto& result : results) {
-        std::cout << "Image: " << sequence->images[result.index + 1] << ", Distance: " << result.distance << '\n';
+        std::cout << "Image: " << database_paths.at(result.index) << ", Distance: " << result.distance << '\n';
     }
 
     // debug print
