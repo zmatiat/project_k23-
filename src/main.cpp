@@ -10,6 +10,7 @@
 #include "image_search/representation.hpp"
 #include "image_search/exact_search.hpp"
 #include "image_search/lsh.hpp"
+#include "image_search/hypercube.hpp"
 
 int main(int argc, char* argv[]) {
     int D = 0;
@@ -245,6 +246,22 @@ int main(int argc, char* argv[]) {
         std::cout << "LSH index built successfully.\n";
     }
 
+    // Build Hypercube index once for the entire database
+    std::unique_ptr<image_search::Hypercube> hypercube_index;
+
+    if (method == "hypercube") {
+        if (database_vectors.empty() || kproj <= 0 || w <= 0.0 || M <= 0 || probes <= 0) {
+            std::cerr << "Error: Invalid Hypercube parameters.\n";
+            return 1;
+        }
+
+        int dims = static_cast<int>(database_vectors[0].size());
+        hypercube_index = std::make_unique<image_search::Hypercube>(kproj, w, dims, static_cast<unsigned int>(seed));
+        hypercube_index->build(database_vectors);
+
+        std::cout << "Hypercube index built successfully.\n";
+    }
+
     // Run Exact Search for all validation queries
     for (const auto* query_sequence : evaluation_sequences) {
         // I1 is the query image
@@ -275,6 +292,15 @@ int main(int argc, char* argv[]) {
                 std::cout << "Image: " << database_paths.at(result.first) << ", Distance: " << result.second << '\n';
             }
         
+        } else if (method == "hypercube") {
+            // Hypercube Search
+            auto results = hypercube_index->search(query_vector, database_vectors, M, probes, 10);
+            std::cout << "Hypercube Search Top-10 Results:\n";
+
+            for (const auto& result : results) {
+                std::cout << "Image: " << database_paths.at(result.first) << ", Distance: " << result.second << '\n';
+            }
+            
         } else {
             std::cerr << "Error: Serach method not implemented.\n";
             return 1;
