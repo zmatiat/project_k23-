@@ -12,6 +12,7 @@
 #include "image_search/lsh.hpp"
 #include "image_search/hypercube.hpp"
 #include "image_search/ivfflat.hpp"
+#include "image_search/ivfpq.hpp"
 
 int main(int argc, char* argv[]) {
     int D = 0;
@@ -264,8 +265,8 @@ int main(int argc, char* argv[]) {
     }
 
     // Build IVFFlat index once for the entire database
-    cv::Mat ivfflat_centers;
-    std::vector<std::vector<std::size_t>> ivfflat_lists;
+    cv::Mat ivf_centers;
+    std::vector<std::vector<std::size_t>> ivf_lists;
 
     if (method == "ivfflat") {
         if (database_vectors.empty() || kclusters <= 0 || kclusters > static_cast<int>(database_vectors.size()) || nprobe <= 0 || nprobe > kclusters) {
@@ -274,13 +275,51 @@ int main(int argc, char* argv[]) {
         }
 
         // Train IVFFlat clusters centers
-        ivfflat_centers = image_search::build_ivfflat_centers(database_vectors, kclusters, static_cast<unsigned int>(seed));
+        ivf_centers = image_search::build_ivfflat_centers(database_vectors, kclusters, static_cast<unsigned int>(seed));
 
         // Assign database vectors to inverted lists
-        ivfflat_lists = image_search::build_inverted_lists(database_vectors, ivfflat_centers);
+        ivf_lists = image_search::build_inverted_lists(database_vectors, ivf_centers);
 
         std::cout << "IVFFlat index built successfully.\n";
-        std::cout << "IVFFlat clusters: " << ivfflat_centers.rows << '\n';
+        std::cout << "IVFFlat clusters: " << ivf_centers.rows << '\n';
+    }
+
+    // Build IVFPQ index once for the entire database
+    std::vector<cv::Mat> ivfpq_codebooks;
+    std::vector<std::vector<std::size_t>> ivfpq_database_codes;
+
+    if (method == "ivfpq") {
+        if (database_vectors.empty() || database_vectors[0].empty() || kclusters <= 0 || kclusters > static_cast<int>(database_vectors.size()) || nprobe <= 0 || nprobe > kclusters || M <= 0 || database_vectors[0].size() % M != 0 || nbits <= 0 || nbits > 8) {
+            std::cerr << "Error: Invalid IVFPQ parameters.\n";
+            return 1;
+        }
+
+        int codebook_size = 1 << nbits; 
+
+        if (codebook_size > static_cast<int>(database_vectors.size())) {
+            std::cerr << "Error: PQ codebook size exceeds database size.\n";
+            return 1;
+        }
+
+        // Build IVFPQ  clusters
+        ivf_centers = image_search::build_ivfflat_centers(database_vectors, kclusters, static_cast<unsigned int>(seed));
+
+        // Build inverted lists
+        ivf_lists = image_search::build_inverted_lists(database_vectors, ivf_centers);
+
+        // Split database vectors into PQ subspaces
+        auto pq_subspaces = image_search::build_pq_subspaces(database_vectors, M);
+
+        // Train PQ codebooks
+        ivfpq_codebooks = image_search::train_pq_codebooks(pq_subspaces, codebook_size, static_cast<unsigned int>(seed));
+
+        // Encode database vectors
+        ivfpq_database_codes = image_search::encode_pq_database(database_vectors, ivfpq_codebooks);
+
+        std::cout << "IVFPQ index built successfully.\n";
+        std::cout << "IVFPQ clusters: " << ivf_centers.rows << '\n';
+        std::cout << "PQ  subspaces: " << M << '\n';
+        std::cout << "PQ codebook size: " << codebook_size << '\n';
     }
 
     // Run Exact Search for all validation queries
@@ -324,8 +363,17 @@ int main(int argc, char* argv[]) {
         
         } else if (method == "ivfflat") {
             // IVFFlat Search
-            auto results = image_search::ivfflat_search(query_vector, database_vectors, ivfflat_centers, ivfflat_lists, nprobe, 10);
+            auto results = image_search::ivfflat_search(query_vector, database_vectors, ivf_centers, ivf_lists, nprobe, 10);
             std::cout << "IVFFlat Search Top-10 Results:\n";
+
+            for (const auto& result : results) {
+                std::cout << "Image: " << database_paths.at(result.index) << ", Distance: " << result.distance << '\n';
+            }
+        
+        } else if (method == "ivfpq") {
+            // IVFPQ Search
+            auto results = image_search::ivfpq_search(query_vector, ivfpq_database_codes, ivf_centers, ivf_lists, ivfpq_codebooks, nprobe, 10);
+            std::cout << "IVFPQ Search Top-10 Results:\n";
 
             for (const auto& result : results) {
                 std::cout << "Image: " << database_paths.at(result.index) << ", Distance: " << result.distance << '\n';

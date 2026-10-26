@@ -22,6 +22,7 @@ src/representation.cpp \
 src/lsh.cpp \
 src/hypercube.cpp \
 src/ivfflat.cpp \
+src/ivfpq.cpp \
 
 OBJ = $(SRC:.cpp=.o)
 
