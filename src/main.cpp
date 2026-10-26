@@ -2,12 +2,14 @@
 #include <string>
 #include <vector>
 #include <algorithm>
+#include <memory>
 #include "image_search/dataset.hpp"
 #include "image_search/sift_extract.hpp"
 #include "image_search/descriptor_pool.hpp"
 #include "image_search/kmeans.hpp"
 #include "image_search/representation.hpp"
 #include "image_search/exact_search.hpp"
+#include "image_search/lsh.hpp"
 
 int main(int argc, char* argv[]) {
     int D = 0;
@@ -225,6 +227,24 @@ int main(int argc, char* argv[]) {
 
     std::cout << "Database images: " << database_vectors.size() << '\n';
 
+    // Build LSH index once for the entire database
+    std::unique_ptr<image_search::LSH> lsh_index;
+
+    if (method == "lsh") {
+        if (database_vectors.empty() || k <= 0 || L <= 0 || w <= 0.0) {
+            std::cerr << "Error: Invalid LSH parameters.\n";
+            return 1;
+        }
+
+        int dims = static_cast<int>(database_vectors[0].size());
+        int num_vectors = static_cast<int>(database_vectors.size());
+
+        lsh_index = std::make_unique<image_search::LSH>(k, L, w, dims, num_vectors, static_cast<unsigned int>(seed));
+
+        lsh_index->build(database_vectors);
+        std::cout << "LSH index built successfully.\n";
+    }
+
     // Run Exact Search for all validation queries
     for (const auto* query_sequence : evaluation_sequences) {
         // I1 is the query image
@@ -233,13 +253,31 @@ int main(int argc, char* argv[]) {
         // Convert query image to vector
         std::vector<double> query_vector = image_search::compute_image_vector(query_image, centers);
 
-        // Run exact search
-        auto results = image_search::exact_search(query_vector, database_vectors, 10);
         std::cout << "\nQuery: " << query_sequence->name << '\n';
-        std::cout << "Exact Search Top-10 Results:\n";
 
-        for (const auto& result : results) {
-            std::cout << "Image: " << database_paths[result.index] << ", Distance: " << result.distance << '\n';
+        if (method == "exact") {
+            
+            // Exact Search
+            auto results = image_search::exact_search(query_vector, database_vectors, 10);
+            std::cout << "Exact Search Top-10 Results:\n";
+
+            for (const auto& result : results) {
+                std::cout << "Image: " << database_paths[result.index] << ", Distance: " << result.distance << '\n';
+            }
+
+        } else if (method == "lsh") {
+
+            // LSH Search
+            auto results = lsh_index->search(query_vector, database_vectors, 10);
+            std::cout << "LSH Search Top-10 Results:\n";
+
+            for (const auto& result : results) {
+                std::cout << "Image: " << database_paths.at(result.first) << ", Distance: " << result.second << '\n';
+            }
+        
+        } else {
+            std::cerr << "Error: Serach method not implemented.\n";
+            return 1;
         }
     }
 
