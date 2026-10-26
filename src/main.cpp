@@ -157,17 +157,6 @@ int main(int argc, char* argv[]) {
 
     std::cout << "Validation sequences: " << validation_sequences.size() << '\n';
 
-    // Use the first validation sequence for the query
-    const auto* query_sequence = validation_sequences[0];
-
-    if (query_sequence->images.size() != 6) {
-        std::cerr << "Error: Expected 6 images in sequence.\n";
-        return 1;
-    }
-
-    // I1 is the query
-    cv::Mat query_image = image_search::load_image(query_sequence->images[0]);
-    std::vector<double> query_vector = image_search::compute_image_vector(query_image, centers);
 
     // Remaining images (I2 to I6) are the database
     std::vector<std::vector<double>> database_vectors;
@@ -227,14 +216,24 @@ int main(int argc, char* argv[]) {
 
     std::cout << "Database images: " << database_vectors.size() << '\n';
 
-    // Run exact search n full validation dataabase
-    auto results = image_search::exact_search(query_vector, database_vectors, 10);
-    std ::cout << "\nExact search Top 10 results:\n";
+    // Run Exact Search for all validation queries
+    for (const auto* query_sequence : validation_sequences) {
+        // I1 is the query image
+        cv::Mat query_image = image_search::load_image(query_sequence->images[0]);
 
-    for (const auto& result : results) {
-        std::cout << "Image: " << database_paths.at(result.index) << ", Distance: " << result.distance << '\n';
+        // Convert query image to vector
+        std::vector<double> query_vector = image_search::compute_image_vector(query_image, centers);
+
+        // Run exact search
+        auto results = image_search::exact_search(query_vector, database_vectors, 10);
+        std::cout << "\nQuery: " << query_sequence->name << '\n';
+        std::cout << "Exact Search Top-10 Results:\n";
+
+        for (const auto& result : results) {
+            std::cout << "Image: " << database_paths[result.index] << ", Distance: " << result.distance << '\n';
+        }
     }
-
+    
     // debug print
     std::cout << "D: " << D << '\n';
     std::cout << "S: " << S << '\n';
