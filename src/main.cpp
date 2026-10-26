@@ -92,8 +92,8 @@ int main(int argc, char* argv[]) {
         }
     }
 
-    if (!set.empty() &&  set != "validation" && set != "test") {
-        std::cerr << "Error: Invalid value for -set. Must be validation or test.\n";
+    if (set != "validation" && set != "test") {
+        std::cerr << "Error: -set must be validation or test.\n";
         return 1;
     }
 
@@ -147,22 +147,31 @@ int main(int argc, char* argv[]) {
     std::cout << "Vocabulary centers: " << centers.rows << '\n';
     std::cout << "Center dimensions: " << centers.cols << '\n';
 
-    // Get validation sequences
-    auto validation_sequences = dataset.with_type(image_search::DatasetType::Validation);
+    // Select validation or test dayaset
+    image_search::DatasetType evaluation_type;
+    if (set == "validation") {
+        evaluation_type = image_search::DatasetType::Validation;
+    } else {
+        evaluation_type = image_search::DatasetType::Test;
+    }
 
-    if (validation_sequences.empty()) {
+    // Get sequences for the selected set
+    auto evaluation_sequences = dataset.with_type(evaluation_type);
+
+    if (evaluation_sequences.empty()) {
         std::cerr << "Error: No validation sequences found.\n";
         return 1;
     }
 
-    std::cout << "Validation sequences: " << validation_sequences.size() << '\n';
+    std::cout << "Evaluation set: " << set << '\n';
+    std::cout << "Evaluation sequences: " << evaluation_sequences.size() << '\n';
 
 
     // Remaining images (I2 to I6) are the database
     std::vector<std::vector<double>> database_vectors;
     std::vector<std::filesystem::path> database_paths;
 
-    for (const auto* query_sequence : validation_sequences) {
+    for (const auto* query_sequence : evaluation_sequences) {
         if (query_sequence->images.size() != 6) {
             std::cerr << "Error: Expected 6 images in sequence. " << query_sequence->name << '\n';
             return 1;
@@ -217,7 +226,7 @@ int main(int argc, char* argv[]) {
     std::cout << "Database images: " << database_vectors.size() << '\n';
 
     // Run Exact Search for all validation queries
-    for (const auto* query_sequence : validation_sequences) {
+    for (const auto* query_sequence : evaluation_sequences) {
         // I1 is the query image
         cv::Mat query_image = image_search::load_image(query_sequence->images[0]);
 
@@ -233,7 +242,7 @@ int main(int argc, char* argv[]) {
             std::cout << "Image: " << database_paths[result.index] << ", Distance: " << result.distance << '\n';
         }
     }
-    
+
     // debug print
     std::cout << "D: " << D << '\n';
     std::cout << "S: " << S << '\n';
