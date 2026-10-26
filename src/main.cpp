@@ -1,6 +1,7 @@
 #include <iostream>
 #include <string>
 #include <vector>
+#include <algorithm>
 #include "image_search/dataset.hpp"
 #include "image_search/sift_extract.hpp"
 #include "image_search/descriptor_pool.hpp"
@@ -184,6 +185,44 @@ int main(int argc, char* argv[]) {
             database_vectors.push_back(image_vector);
             database_paths.push_back(query_sequence->images[i]);
         }
+    }
+
+    // Add MIRFlickr distractor image
+    if (D < 0 || D > 25000) {
+        std::cerr << "Error: Invalid D value.\n";
+        return 1;
+    }
+
+    if (D > 0) {
+        if (mir.empty()) {
+            std::cerr << "Error: MIRFlickr path is required.\n";
+            return 1;
+        }
+        int mir_count = 0;
+        for (int id = 1; id <= 25000 && mir_count < D; ++id) {
+            std::filesystem::path image_path = std::filesystem::path(mir) / ("im" + std::to_string(id) + ".jpg");
+            if (!std::filesystem::exists(image_path)) {
+                continue;
+            }
+
+            cv::Mat image = image_search::load_image(image_path);
+            std::vector<double> image_vector = image_search::compute_image_vector(image, centers);
+
+            // Skip images without SIFT descriptors
+            bool no_descriptors = std::all_of(image_vector.begin(), image_vector.end(), [](double val) { return val == 0.0; });
+            if (no_descriptors) {
+                continue;
+            }
+
+            database_vectors.push_back(image_vector);
+            database_paths.push_back(image_path);
+            ++mir_count;
+        }
+        if (mir_count < D) {
+            std::cerr << "Error: Could not collect " << D << " valid MIRFlickr images.\n";
+            return 1;
+        }
+        std::cout << "MIRFlickr images added: " << mir_count << '\n';
     }
 
     std::cout << "Database images: " << database_vectors.size() << '\n';
