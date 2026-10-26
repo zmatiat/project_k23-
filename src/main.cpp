@@ -1,5 +1,6 @@
 #include <iostream>
 #include <string>
+#include "image_search/dataset.hpp"
 
 int main(int argc, char* argv[]) {
     int D = 0;
@@ -101,6 +102,18 @@ int main(int argc, char* argv[]) {
             M = 16;
         } 
     }
+
+    if (hp.empty() || split.empty()) {
+        std::cerr << "Error: -hp and -split are required. \n";
+        return 1;
+    }
+
+    //Load HPatches dataset
+    image_search::Dataset dataset(hp, split);
+
+    //Get training sequences
+    auto training_sequences = dataset.with_type(image_search::DatasetType::Train);
+    std::cout << "Training sequences loaded: " << training_sequences.size() << '\n'; 
 
     // debug print
     std::cout << "D: " << D << '\n';
