@@ -11,6 +11,7 @@
 #include "image_search/exact_search.hpp"
 #include "image_search/lsh.hpp"
 #include "image_search/hypercube.hpp"
+#include "image_search/ivfflat.hpp"
 
 int main(int argc, char* argv[]) {
     int D = 0;
@@ -262,6 +263,26 @@ int main(int argc, char* argv[]) {
         std::cout << "Hypercube index built successfully.\n";
     }
 
+    // Build IVFFlat index once for the entire database
+    cv::Mat ivfflat_centers;
+    std::vector<std::vector<std::size_t>> ivfflat_lists;
+
+    if (method == "ivfflat") {
+        if (database_vectors.empty() || kclusters <= 0 || kclusters > static_cast<int>(database_vectors.size()) || nprobe <= 0 || nprobe > kclusters) {
+            std::cerr << "Error: Invalid IVFFlat parameters.\n";
+            return 1;
+        }
+
+        // Train IVFFlat clusters centers
+        ivfflat_centers = image_search::build_ivfflat_centers(database_vectors, kclusters, static_cast<unsigned int>(seed));
+
+        // Assign database vectors to inverted lists
+        ivfflat_lists = image_search::build_inverted_lists(database_vectors, ivfflat_centers);
+
+        std::cout << "IVFFlat index built successfully.\n";
+        std::cout << "IVFFlat clusters: " << ivfflat_centers.rows << '\n';
+    }
+
     // Run Exact Search for all validation queries
     for (const auto* query_sequence : evaluation_sequences) {
         // I1 is the query image
@@ -300,7 +321,16 @@ int main(int argc, char* argv[]) {
             for (const auto& result : results) {
                 std::cout << "Image: " << database_paths.at(result.first) << ", Distance: " << result.second << '\n';
             }
-            
+        
+        } else if (method == "ivfflat") {
+            // IVFFlat Search
+            auto results = image_search::ivfflat_search(query_vector, database_vectors, ivfflat_centers, ivfflat_lists, nprobe, 10);
+            std::cout << "IVFFlat Search Top-10 Results:\n";
+
+            for (const auto& result : results) {
+                std::cout << "Image: " << database_paths.at(result.index) << ", Distance: " << result.distance << '\n';
+            }
+        
         } else {
             std::cerr << "Error: Serach method not implemented.\n";
             return 1;
