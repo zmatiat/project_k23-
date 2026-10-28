@@ -152,7 +152,7 @@ int main(int argc, char* argv[]) {
 
     // Train visual vocabulary
     std::cout << "Training k-means vocabulary...\n";
-    cv::Mat centers = image_search::train_kmeans(training_descriptors, vocab, seed);
+    cv::Mat centers = image_search::train_kmeans(training_descriptors, vocab, seed, 100);
 
     std::cout << "Vocabulary centers: " << centers.rows << '\n';
     std::cout << "Center dimensions: " << centers.cols << '\n';
@@ -206,12 +206,13 @@ int main(int argc, char* argv[]) {
             std::cerr << "Error: MIRFlickr path is required.\n";
             return 1;
         }
+        
+        //use the dataset class to get the paths of the MIRFlickr images
+        std::vector<std::filesystem::path> mir_paths = dataset.get_mirflickr_paths(mir, D);
+        
         int mir_count = 0;
-        for (int id = 1; id <= 25000 && mir_count < D; ++id) {
-            std::filesystem::path image_path = std::filesystem::path(mir) / ("im" + std::to_string(id) + ".jpg");
-            if (!std::filesystem::exists(image_path)) {
-                continue;
-            }
+        for (const auto& image_path : mir_paths) {
+            if (mir_count >= D) break;
 
             cv::Mat image = image_search::load_image(image_path);
             std::vector<double> image_vector = image_search::compute_image_vector(image, centers);
@@ -226,9 +227,9 @@ int main(int argc, char* argv[]) {
             database_paths.push_back(image_path);
             ++mir_count;
         }
+        
         if (mir_count < D) {
-            std::cerr << "Error: Could not collect " << D << " valid MIRFlickr images.\n";
-            return 1;
+            std::cerr << "Warning: Could only collect " << mir_count << " valid MIRFlickr images.\n";
         }
         std::cout << "MIRFlickr images added: " << mir_count << '\n';
     }
@@ -345,14 +346,14 @@ int main(int argc, char* argv[]) {
     // for every query sequence in the evaluation set
     for (const auto* query_sequence : evaluation_sequences) {
         
-        // 1. Φτιάχνουμε το διάνυσμα του Query (I1)
+        // load the query image and compute its vector representation
         cv::Mat query_image = image_search::load_image(query_sequence->images[0]);
         std::vector<double> query_vector = image_search::compute_image_vector(query_image, centers);
 
         //find ground truth relevant indices for the query sequence
         std::vector<std::size_t> relevant_indices;
         for (size_t i = 1; i < query_sequence->images.size(); ++i) {
-            // Ψάχνουμε το path της εικόνας στον πίνακα database_paths
+        
             auto it = std::find(database_paths.begin(), database_paths.end(), query_sequence->images[i]);
             if (it != database_paths.end()) {
                 relevant_indices.push_back(std::distance(database_paths.begin(), it));
