@@ -3,6 +3,11 @@
 #include <vector>
 #include <algorithm>
 #include <memory>
+#include <set>
+#include <fstream>
+#include <chrono>
+#include "image_search/evaluation.hpp"
+#include "image_search/output.hpp"
 #include "image_search/dataset.hpp"
 #include "image_search/sift_extract.hpp"
 #include "image_search/descriptor_pool.hpp"
@@ -322,68 +327,115 @@ int main(int argc, char* argv[]) {
         std::cout << "PQ codebook size: " << codebook_size << '\n';
     }
 
-    // Run Exact Search for all validation queries
-    for (const auto* query_sequence : evaluation_sequences) {
-        // I1 is the query image
-        cv::Mat query_image = image_search::load_image(query_sequence->images[0]);
+        
 
-        // Convert query image to vector
+    // open output file
+    std::ofstream out_file(o);
+    if (!out_file.is_open()) {
+        std::cerr << "Error: Could not open output file " << o << "\n";
+        return 1;
+    }
+
+    double total_recall5 = 0.0;
+    double total_recall10 = 0.0;
+    double total_ap10 = 0.0;
+    double total_time_ms = 0.0;
+    int query_count = 0;
+
+    // for every query sequence in the evaluation set
+    for (const auto* query_sequence : evaluation_sequences) {
+        
+        // 1. Φτιάχνουμε το διάνυσμα του Query (I1)
+        cv::Mat query_image = image_search::load_image(query_sequence->images[0]);
         std::vector<double> query_vector = image_search::compute_image_vector(query_image, centers);
 
-        std::cout << "\nQuery: " << query_sequence->name << '\n';
+        //find ground truth relevant indices for the query sequence
+        std::vector<std::size_t> relevant_indices;
+        for (size_t i = 1; i < query_sequence->images.size(); ++i) {
+            // Ψάχνουμε το path της εικόνας στον πίνακα database_paths
+            auto it = std::find(database_paths.begin(), database_paths.end(), query_sequence->images[i]);
+            if (it != database_paths.end()) {
+                relevant_indices.push_back(std::distance(database_paths.begin(), it));
+            }
+        }
+
+        // time the search
+        auto start = std::chrono::high_resolution_clock::now();
+        
+        std::vector<std::size_t> ranked_indices; // collect the indices of the first 10 results
 
         if (method == "exact") {
-            
-            // Exact Search
             auto results = image_search::exact_search(query_vector, database_vectors, 10);
-            std::cout << "Exact Search Top-10 Results:\n";
-
-            for (const auto& result : results) {
-                std::cout << "Image: " << database_paths[result.index] << ", Distance: " << result.distance << '\n';
-            }
-
-        } else if (method == "lsh") {
-
-            // LSH Search
+            for (const auto& r : results) ranked_indices.push_back(r.index);
+        } 
+        else if (method == "lsh") {
             auto results = lsh_index->search(query_vector, database_vectors, 10);
-            std::cout << "LSH Search Top-10 Results:\n";
-
-            for (const auto& result : results) {
-                std::cout << "Image: " << database_paths.at(result.first) << ", Distance: " << result.second << '\n';
-            }
-        
-        } else if (method == "hypercube") {
-            // Hypercube Search
+            for (const auto& r : results) ranked_indices.push_back(r.first); // LSH returns a pair of (index, distance)
+        } 
+        else if (method == "hypercube") {
             auto results = hypercube_index->search(query_vector, database_vectors, M, probes, 10);
-            std::cout << "Hypercube Search Top-10 Results:\n";
-
-            for (const auto& result : results) {
-                std::cout << "Image: " << database_paths.at(result.first) << ", Distance: " << result.second << '\n';
-            }
-        
-        } else if (method == "ivfflat") {
-            // IVFFlat Search
+            for (const auto& r : results) ranked_indices.push_back(r.first);
+        } 
+        else if (method == "ivfflat") {
             auto results = image_search::ivfflat_search(query_vector, database_vectors, ivf_centers, ivf_lists, nprobe, 10);
-            std::cout << "IVFFlat Search Top-10 Results:\n";
-
-            for (const auto& result : results) {
-                std::cout << "Image: " << database_paths.at(result.index) << ", Distance: " << result.distance << '\n';
-            }
-        
-        } else if (method == "ivfpq") {
-            // IVFPQ Search
+            for (const auto& r : results) ranked_indices.push_back(r.index);
+        } 
+        else if (method == "ivfpq") {
             auto results = image_search::ivfpq_search(query_vector, ivfpq_database_codes, ivf_centers, ivf_lists, ivfpq_codebooks, nprobe, 10);
-            std::cout << "IVFPQ Search Top-10 Results:\n";
-
-            for (const auto& result : results) {
-                std::cout << "Image: " << database_paths.at(result.index) << ", Distance: " << result.distance << '\n';
-            }
-        
-        } else {
-            std::cerr << "Error: Serach method not implemented.\n";
-            return 1;
+            for (const auto& r : results) ranked_indices.push_back(r.index);
         }
+
+        auto end = std::chrono::high_resolution_clock::now();
+        std::chrono::duration<double, std::milli> elapsed = end - start;
+        total_time_ms += elapsed.count();
+
+        // compute recall@5, recall@10, and AP@10 for the query
+        double r5 = image_search::recall_at_k(ranked_indices, relevant_indices, 5);
+        double r10 = image_search::recall_at_k(ranked_indices, relevant_indices, 10);
+        
+        // for AP@10, we need to compute precision at each relevant retrieved item and average them
+        double ap10 = image_search::precision_at_k(ranked_indices, relevant_indices, 10);
+
+        total_recall5 += r5;
+        total_recall10 += r10;
+        total_ap10 += ap10;
+        query_count++;
+
+        // prepare the IDs for the output
+        std::vector<std::string> ranked_ids;
+        for (std::size_t idx : ranked_indices) {
+            std::string seq_name = database_paths[idx].parent_path().filename().string();
+            std::string filename = database_paths[idx].filename().string();
+            
+            // if its ppm then its hpatches , otherwise its mirflickr, so we need to add the sequence name for hpatches
+            if (database_paths[idx].extension() == ".ppm") {
+                ranked_ids.push_back(seq_name + "/" + filename);
+            } else {
+                ranked_ids.push_back(filename);
+            }
+        }
+
+        // write the output for this query to the file
+        image_search::print_output(out_file, query_sequence->name, ranked_ids, r5, r10, ap10);
     }
+
+    // compute mean metrics
+    double mean_recall5 = total_recall5 / query_count;
+    double mean_recall10 = total_recall10 / query_count;
+    double map10 = total_ap10 / query_count;
+    double avg_time = total_time_ms / query_count;
+
+    image_search::write_summary(out_file, mean_recall5, mean_recall10, map10, avg_time);
+    out_file.close();
+
+    std::cout << "\n========================================\n";
+    std::cout << "Evaluation Complete!\n";
+    std::cout << "Results saved to: " << o << "\n";
+    std::cout << "Mean Recall@5: " << mean_recall5 << "\n";
+    std::cout << "Mean Recall@10: " << mean_recall10 << "\n";
+    std::cout << "mAP@10: " << map10 << "\n";
+    std::cout << "Average query time: " << avg_time << " ms\n";
+    std::cout << "========================================\n";
 
     // debug print
     std::cout << "D: " << D << '\n';
