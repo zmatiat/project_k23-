@@ -5,14 +5,15 @@
 #include <limits>
 #include <algorithm>
 #include <cmath>
+#include <iostream>
 
 namespace image_search {
 
 //helper function to compute squared Euclidean distance between two float arrays
-inline double squared_euclidean(const float* a, const float* b, int dims) {
-    double dist = 0.0;
+inline float squared_euclidean(const float* a, const float* b, int dims) {
+    float dist = 0.0f;
     for (int i = 0; i < dims; ++i) {
-        double diff = static_cast<double>(a[i]) - static_cast<double>(b[i]);
+        float diff = a[i] - b[i];
         dist += diff * diff;
     }
     return dist;
@@ -46,7 +47,7 @@ cv::Mat train_kmeans(const cv::Mat& descriptors, int K, unsigned int seed, int m
     int first_idx = uniform_int(rng); 
     data.row(first_idx).copyTo(centers.row(0));
 
-    std::vector<double> min_dists_sq(N, 0.0); 
+    std::vector<float> min_dists_sq(N, 0.0f); 
 
     // compute the squared distances from the first center
     for (int i = 0; i < N; ++i) {
@@ -85,7 +86,7 @@ cv::Mat train_kmeans(const cv::Mat& descriptors, int K, unsigned int seed, int m
 
         //update the minimum squared distances for all points to the nearest center
         for (int i = 0; i < N; ++i) {
-            double dist = squared_euclidean(data.ptr<float>(i), centers.ptr<float>(k), dims);
+            float dist = squared_euclidean(data.ptr<float>(i), centers.ptr<float>(k), dims);
             if (dist < min_dists_sq[i]) {
                 min_dists_sq[i] = dist;
             }
@@ -93,19 +94,21 @@ cv::Mat train_kmeans(const cv::Mat& descriptors, int K, unsigned int seed, int m
     }
 
     std::vector<int> labels(N, 0);
-    std::vector<double> center_sums(K * dims, 0.0);
+    std::vector<float> center_sums(K * dims, 0.0f);
     std::vector<int> counts(K, 0);
 
     for (int iter = 0; iter < max_iters; ++iter) {
         
+        std::cout << "K-means iteration " << iter + 1 << " / " << max_iters << "\r" << std::flush;
+
         // assign each point to the nearest center
         for (int i = 0; i < N; ++i) {
-            double min_dist = std::numeric_limits<double>::max();
+            float min_dist = std::numeric_limits<float>::max();
             int best_c = 0;
             const float* desc_ptr = data.ptr<float>(i);
             
             for (int c = 0; c < K; ++c) {
-                double dist = squared_euclidean(desc_ptr, centers.ptr<float>(c), dims);
+                float dist = squared_euclidean(desc_ptr, centers.ptr<float>(c), dims);
                 if (dist < min_dist) {
                     min_dist = dist;
                     best_c = c;
@@ -122,7 +125,7 @@ cv::Mat train_kmeans(const cv::Mat& descriptors, int K, unsigned int seed, int m
             int c = labels[i];
             counts[c]++;
             const float* desc_ptr = data.ptr<float>(i);
-            double* sum_ptr = &center_sums[c * dims];
+            float* sum_ptr = &center_sums[c * dims];
             
             for (int d = 0; d < dims; ++d) {
                 sum_ptr[d] += desc_ptr[d];
@@ -139,7 +142,7 @@ cv::Mat train_kmeans(const cv::Mat& descriptors, int K, unsigned int seed, int m
                 int next_idx = uniform_int(rng);
                 data.row(next_idx).copyTo(centers.row(c));
             } else {
-                double* sum_ptr = &center_sums[c * dims];
+                float* sum_ptr = &center_sums[c * dims];
                 for (int d = 0; d < dims; ++d) {
                     float new_val = static_cast<float>(sum_ptr[d] / counts[c]);
                     //find the maximum shift of any center to check for convergence
@@ -151,11 +154,12 @@ cv::Mat train_kmeans(const cv::Mat& descriptors, int K, unsigned int seed, int m
 
         // checking convergence
         //if the centroids have not moved significantly, we can stop the iterations
-        if (max_center_shift < 1e-4) {
+        if (max_center_shift < 1e-3f) {
+            std::cout << "\nK-means converged at iteration " << iter + 1 << "!\n";
             break;
         }
     }
-
+    std::cout << "\n"; 
     return centers; 
 }
 
