@@ -1,4 +1,5 @@
 build/
+make/
 cmake-build-*/
 *.o
 *.out
