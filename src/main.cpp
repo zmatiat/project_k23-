@@ -152,7 +152,7 @@ int main(int argc, char* argv[]) {
 
     // Train visual vocabulary
     std::cout << "Training k-means vocabulary...\n";
-    cv::Mat centers = image_search::train_kmeans(training_descriptors, vocab, seed, 100);
+    cv::Mat centers = image_search::train_kmeans(training_descriptors, vocab, seed, 30);
 
     std::cout << "Vocabulary centers: " << centers.rows << '\n';
     std::cout << "Center dimensions: " << centers.cols << '\n';
