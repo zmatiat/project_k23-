@@ -136,30 +136,49 @@ cv::Mat train_kmeans(const cv::Mat& descriptors, int K, unsigned int seed, int m
             }
         }
 
-        //compute again the new centers 
-        double max_center_shift = 0.0;
-        #pragma omp parallel for 
+        // Compute the new centers.
+        // Each cluster owns one row and one shift entry,
+        // so the updates can proceed independently.
+        std::vector<double> center_shifts(static_cast<std::size_t>(K), 0.0);
+
+        #pragma omp parallel for
         for (int c = 0; c < K; ++c) {
             float* center_ptr = centers.ptr<float>(c);
-            
-            if (counts[c] == 0) {
-                //if a cluster has no points assigned, we reinitialize it to a random point from the dataset
-                int next_idx = uniform_int(rng);
-                data.row(next_idx).copyTo(centers.row(c));
-            } else {
+
+            if (counts[c] > 0) {
                 float* sum_ptr = &center_sums[c * dims];
+                double max_shift = 0.0;
+
                 for (int d = 0; d < dims; ++d) {
                     float new_val = static_cast<float>(sum_ptr[d] / counts[c]);
-                    //find the maximum shift of any center to check for convergence
-                    max_center_shift = std::max(max_center_shift, std::abs(static_cast<double>(new_val) - center_ptr[d])); 
+
+                    max_shift = std::max(max_shift, std::abs(static_cast<double>(new_val) - center_ptr[d]));
                     center_ptr[d] = new_val;
                 }
+
+                center_shifts[static_cast<std::size_t>(c)] = max_shift;
             }
         }
 
-        // checking convergence
-        //if the centroids have not moved significantly, we can stop the iterations
-        if (max_center_shift < 1e-3f) {
+        // Reinitialize empty clusters serially.
+        // Random number generation must not run in parallel.
+        bool had_empty_cluster = false;
+
+        for (int c = 0; c < K; ++c) {
+            if (counts[c] == 0) {
+                had_empty_cluster = true;
+
+                int next_idx = uniform_int(rng);
+                data.row(next_idx).copyTo(centers.row(c));
+            }
+        }
+
+        // Find the maximum center shift.
+        const double max_center_shift = *std::max_element(center_shifts.begin(), center_shifts.end());
+
+        // Check convergence.
+        // Do not stop if an empty cluster was reinitialized.
+        if (!had_empty_cluster && max_center_shift < 1e-3) {
             std::cout << "\nK-means converged at iteration " << iter + 1 << "!\n";
             break;
         }
