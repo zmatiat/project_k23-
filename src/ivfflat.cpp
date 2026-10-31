@@ -5,6 +5,10 @@
 #include <stdexcept>
 #include <algorithm>
 #include <utility>
+#include <cmath>
+#include <iostream>
+#include <numeric>
+#include <random>
 
 namespace image_search {
 
@@ -12,24 +16,57 @@ cv::Mat build_ivfflat_centers(const std::vector<std::vector<double>>& database, 
     if (database.empty()) {
         throw std::invalid_argument("IVFFlat database is empty");
     }
+    const std::size_t N = database.size();
     const std::size_t dims = database[0].size();
+
     if (dims == 0) {
         throw std::invalid_argument("IVFFlat vectors have zero dimension");
     }
 
-    cv::Mat data(static_cast<int>(database.size()), static_cast<int>(dims), CV_32F);
+    if (kclusters <= 0 || static_cast<std::size_t>(kclusters) > N) {
+        throw std::invalid_argument("Invalid number of IVF clusters");
+    }
 
-    for (std::size_t i = 0; i < database.size(); ++i) {
-        if (database[i].size() != dims) {
+    // Check that all vectors have the same dimension
+    for (const auto& vec : database) {
+        if (vec.size() != dims) {
             throw std::invalid_argument("All IVFFlat vectors must have the same dimension");
         }
+    }
+
+    // Select approximately sqrt(N) vectors for IVF k-means training
+    std::size_t sample_size = static_cast<std::size_t>(std::ceil(std::sqrt(static_cast<double>(N))));
+    
+    // K-means needs at least kclusters training vectors
+    sample_size = std::max(sample_size, static_cast<std::size_t>(kclusters));
+    sample_size = std::min(sample_size, N);
+
+    // Create indices for all database vectors
+    std::vector<std::size_t> indices(N);
+    std::iota(indices.begin(), indices.end(), 0);
+
+    // Shuffle indices using the provided seed
+    std::mt19937 rng(seed);
+    std::shuffle(indices.begin(), indices.end(), rng);
+
+    // Create the training matrix using only the sampled vectors
+    cv::Mat sample(static_cast<int>(sample_size), static_cast<int>(dims), CV_32F);
+    for (std::size_t i = 0; i < sample_size; ++i) {
+        const auto& vec = database[indices[i]];
+        float* row_ptr = sample.ptr<float>(static_cast<int>(i));
 
         for (std::size_t j = 0; j < dims; ++j) {
-            data.at<float>(static_cast<int>(i), static_cast<int>(j)) = static_cast<float>(database[i][j]);
+            row_ptr[static_cast<int>(j)] = static_cast<float>(vec[j]);
         }
     }
-    return image_search::train_kmeans(data, kclusters, seed, 50);
+
+    std::cout << "IVF k-means training vectors: " << sample_size << " / " << N << "\n";
+
+    // Train IVF centers using the sampled vectors
+    return image_search::train_kmeans(sample, kclusters, seed, 50);
+
 }
+
 
 std::vector<std::vector<std::size_t>> build_inverted_lists(const std::vector<std::vector<double>>& database, const cv::Mat& centers) {
     if (database.empty()) {
