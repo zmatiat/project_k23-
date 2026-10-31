@@ -313,14 +313,17 @@ int main(int argc, char* argv[]) {
         // Build inverted lists
         ivf_lists = image_search::build_inverted_lists(database_vectors, ivf_centers);
 
-        // Split database vectors into PQ subspaces
-        auto pq_subspaces = image_search::build_pq_subspaces(database_vectors, M);
+        // Compute residuals relative to the assigned IVF centers
+        auto residuals = image_search::build_ivfpq_residuals(database_vectors, ivf_centers, ivf_lists);
 
-        // Train PQ codebooks
+        // Split residuals vectors into PQ subspaces
+        auto pq_subspaces = image_search::build_pq_subspaces(residuals, M);
+
+        // Train PQ codebooks using residuals subvectors
         ivfpq_codebooks = image_search::train_pq_codebooks(pq_subspaces, codebook_size, static_cast<unsigned int>(seed));
 
-        // Encode database vectors
-        ivfpq_database_codes = image_search::encode_pq_database(database_vectors, ivfpq_codebooks);
+        // Encode residual vectors instead of original vectors 
+        ivfpq_database_codes = image_search::encode_pq_database(residuals, ivfpq_codebooks);
 
         std::cout << "IVFPQ index built successfully.\n";
         std::cout << "IVFPQ clusters: " << ivf_centers.rows << '\n';
