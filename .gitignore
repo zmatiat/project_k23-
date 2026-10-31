@@ -1,3 +1,5 @@
+exp_*.txt
+test_*.txt
 output*.txt
 build/
 make/

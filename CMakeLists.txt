@@ -6,6 +6,9 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
 find_package(OpenCV REQUIRED)
 find_package(Eigen3 REQUIRED)
+find_package(OpenMP REQUIRED)
+
+add_compile_options(-O3 -march=native)
 
 # Main executable 
 add_executable(image_search
@@ -31,10 +34,12 @@ target_include_directories(image_search PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/include
 )
 
+
 # Link OpenCV
 target_link_libraries(image_search PRIVATE 
     ${OpenCV_LIBS}
     Eigen3::Eigen
+    OpenMP::OpenMP_CXX
 )
 
 # Enable warnings 

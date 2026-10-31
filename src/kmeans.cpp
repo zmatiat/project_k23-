@@ -1,3 +1,4 @@
+#include <omp.h> 
 #include "image_search/kmeans.hpp"
 #include <vector>
 #include <random>
@@ -50,6 +51,7 @@ cv::Mat train_kmeans(const cv::Mat& descriptors, int K, unsigned int seed, int m
     std::vector<float> min_dists_sq(N, 0.0f); 
 
     // compute the squared distances from the first center
+    
     for (int i = 0; i < N; ++i) {
         min_dists_sq[i] = squared_euclidean(data.ptr<float>(i), centers.ptr<float>(0), dims);
     }
@@ -102,6 +104,7 @@ cv::Mat train_kmeans(const cv::Mat& descriptors, int K, unsigned int seed, int m
         std::cout << "K-means iteration " << iter + 1 << " / " << max_iters << "\r" << std::flush;
 
         // assign each point to the nearest center
+        #pragma omp parallel for
         for (int i = 0; i < N; ++i) {
             float min_dist = std::numeric_limits<float>::max();
             int best_c = 0;
@@ -118,6 +121,7 @@ cv::Mat train_kmeans(const cv::Mat& descriptors, int K, unsigned int seed, int m
         }
 
         // update the centers based on the assigned points
+        
         std::fill(center_sums.begin(), center_sums.end(), 0.0);
         std::fill(counts.begin(), counts.end(), 0);
 
@@ -134,6 +138,7 @@ cv::Mat train_kmeans(const cv::Mat& descriptors, int K, unsigned int seed, int m
 
         //compute again the new centers 
         double max_center_shift = 0.0;
+        #pragma omp parallel for 
         for (int c = 0; c < K; ++c) {
             float* center_ptr = centers.ptr<float>(c);
             
