@@ -208,7 +208,7 @@ int main(int argc, char* argv[]) {
         }
         
         //use the dataset class to get the paths of the MIRFlickr images
-        std::vector<std::filesystem::path> mir_paths = dataset.get_mirflickr_paths(mir, D);
+        std::vector<std::filesystem::path> mir_paths = dataset.get_mirflickr_paths(mir, 25000);
         
         int mir_count = 0;
         for (const auto& image_path : mir_paths) {
@@ -337,11 +337,25 @@ int main(int argc, char* argv[]) {
         return 1;
     }
 
+    // Write the selected method name at the beginning of the output file
+    if (method == "exact") {
+        out_file << "Exact Search\n";
+    } else if (method == "lsh") {
+        out_file << "LSH\n";
+    } else if (method == "hypercube") {
+        out_file << "Hypercube\n";
+    } else if (method == "ivfflat") {
+        out_file << "IVFFlat\n";
+    } else if (method == "ivfpq") {
+        out_file << "IVFPQ\n";
+    }
+
     double total_recall5 = 0.0;
     double total_recall10 = 0.0;
     double total_ap10 = 0.0;
     double total_time_ms = 0.0;
     int query_count = 0;
+    int queries_with_fewer_than_10 = 0;
 
     // for every query sequence in the evaluation set
     for (const auto* query_sequence : evaluation_sequences) {
@@ -390,6 +404,11 @@ int main(int argc, char* argv[]) {
         std::chrono::duration<double, std::milli> elapsed = end - start;
         total_time_ms += elapsed.count();
 
+        // Count queries that returned fewer than 10 results
+        if (ranked_indices.size() < 10) {
+            ++queries_with_fewer_than_10;
+        }
+
         // compute recall@5, recall@10, and AP@10 for the query
         double r5 = image_search::recall_at_k(ranked_indices, relevant_indices, 5);
         double r10 = image_search::recall_at_k(ranked_indices, relevant_indices, 10);
@@ -404,13 +423,15 @@ int main(int argc, char* argv[]) {
 
         // prepare the IDs for the output
         std::vector<std::string> ranked_ids;
+
         for (std::size_t idx : ranked_indices) {
             std::string seq_name = database_paths[idx].parent_path().filename().string();
             std::string filename = database_paths[idx].filename().string();
             
             // if its ppm then its hpatches , otherwise its mirflickr, so we need to add the sequence name for hpatches
             if (database_paths[idx].extension() == ".ppm") {
-                ranked_ids.push_back(seq_name + "/" + filename);
+                std::string image_number = database_paths[idx].stem().string();
+                ranked_ids.push_back(seq_name + "/" + image_number);
             } else {
                 ranked_ids.push_back(filename);
             }
@@ -436,6 +457,7 @@ int main(int argc, char* argv[]) {
     std::cout << "Mean Recall@10: " << mean_recall10 << "\n";
     std::cout << "mAP@10: " << map10 << "\n";
     std::cout << "Average query time: " << avg_time << " ms\n";
+    std::cout << "Queries with fewer than 10 results: " << queries_with_fewer_than_10 << " / " << query_count << "\n";
     std::cout << "========================================\n";
 
     // debug print

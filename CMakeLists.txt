@@ -98,6 +98,7 @@ target_include_directories(test_kmeans PRIVATE
 
 target_link_libraries(test_kmeans PRIVATE
     ${OpenCV_LIBS}
+    OpenMP::OpenMP_CXX
 )
 
 
@@ -163,6 +164,7 @@ target_include_directories(test_exact_integration PRIVATE
 
 target_link_libraries(test_exact_integration PRIVATE
     ${OpenCV_LIBS}
+    OpenMP::OpenMP_CXX
 )
 
 add_executable(test_lsh
@@ -196,6 +198,7 @@ target_include_directories(test_ivfflat PRIVATE include)
 target_link_libraries(test_ivfflat PRIVATE
     ${OpenCV_LIBS}
     Eigen3::Eigen
+    OpenMP::OpenMP_CXX
 )
 
 add_executable(test_ivfpq
@@ -213,4 +216,5 @@ target_include_directories(test_ivfpq PRIVATE
 target_link_libraries(test_ivfpq PRIVATE
     ${OpenCV_LIBS}
     Eigen3::Eigen
+    OpenMP::OpenMP_CXX
 )
