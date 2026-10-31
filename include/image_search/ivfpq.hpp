@@ -4,6 +4,8 @@
 #include "image_search/ranking.hpp"
 
 namespace image_search {
+    // Computes residuals: database vector minus its IVF center
+    std::vector<std::vector<double>> build_ivfpq_residuals(const std::vector<std::vector<double>>& database, const cv::Mat& ivf_centers, const std::vector<std::vector<std::size_t>>& inverted_lists);
 
     std::vector<std::vector<double>> split_vectors(const std::vector<double>& vectors, int M);
 
