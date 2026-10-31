@@ -337,6 +337,19 @@ int main(int argc, char* argv[]) {
         return 1;
     }
 
+    // Write the selected method name at the beginning of the output file
+    if (method == "exact") {
+        out_file << "Exact Search\n";
+    } else if (method == "lsh") {
+        out_file << "LSH\n";
+    } else if (method == "hypercube") {
+        out_file << "Hypercube\n";
+    } else if (method == "ivfflat") {
+        out_file << "IVFFlat\n";
+    } else if (method == "ivfpq") {
+        out_file << "IVFPQ\n";
+    }
+
     double total_recall5 = 0.0;
     double total_recall10 = 0.0;
     double total_ap10 = 0.0;
@@ -404,13 +417,15 @@ int main(int argc, char* argv[]) {
 
         // prepare the IDs for the output
         std::vector<std::string> ranked_ids;
+
         for (std::size_t idx : ranked_indices) {
             std::string seq_name = database_paths[idx].parent_path().filename().string();
             std::string filename = database_paths[idx].filename().string();
             
             // if its ppm then its hpatches , otherwise its mirflickr, so we need to add the sequence name for hpatches
             if (database_paths[idx].extension() == ".ppm") {
-                ranked_ids.push_back(seq_name + "/" + filename);
+                std::string image_number = database_paths[idx].stem().string();
+                ranked_ids.push_back(seq_name + "/" + image_number);
             } else {
                 ranked_ids.push_back(filename);
             }

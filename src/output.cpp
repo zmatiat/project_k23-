@@ -16,7 +16,7 @@ void write_summary(std::ostream& out, double mean_recall5, double mean_recall10,
     out << "Mean Recall@5: " << mean_recall5 << "\n";
     out << "Mean Recall@10: " << mean_recall10 << "\n";
     out << "mAP@10: " << map10 << "\n";
-    out << "Average query time: " << average_time << " \n";
+    out << "Average query time: " << average_time << "\n";
 }
 
 }
