@@ -208,7 +208,7 @@ int main(int argc, char* argv[]) {
         }
         
         //use the dataset class to get the paths of the MIRFlickr images
-        std::vector<std::filesystem::path> mir_paths = dataset.get_mirflickr_paths(mir, D);
+        std::vector<std::filesystem::path> mir_paths = dataset.get_mirflickr_paths(mir, 25000);
         
         int mir_count = 0;
         for (const auto& image_path : mir_paths) {
