@@ -1,62 +1,187 @@
-# Description of files 
-include: public header files
-src: implementation files and main 
-tests: unit tests for the search algorithm 
-data: local datasets 
+# Image Search με Διανυσματικές Αναπαραστάσεις
+Το παρόν λογισμικό υλοποιεί ένα σύστημα ανάκτησης εικόνων βασισμένο στη μετατροπή κάθε εικόνας σε ένα ιστόγραμμα οπτικών χαρακτηριστικών. Ως κύριο dataset χρησιμοποιείται το HPatches, από το οποίο εξάγονται οι εικόνες-queries, οι σχετικές εικόνες και τα δεδομένα εκπαίδευσης. Για να προσομοιωθεί μια μεγαλύτερη και πιο ρεαλιστική βάση δεδομένων, χρησιμοποιούνται επιπλέον εικόνες από το MIRFlickr-25K ως distractors. Η διαδικασία ξεκινά με την εξαγωγή SIFT descriptors από τις εικόνες του training set. Στη συνέχεια, εκπαιδεύεται ένα οπτικό λεξιλόγιο vocab κέντρων μέσω του αλγορίθμου k-means. Κάθε εικόνα αναπαρίσταται τελικά ως ένα κανονικοποιημένο ιστόγραμμα σταθερών διαστάσεων, με την ομοιότητα μεταξύ των διανυσμάτων να υπολογίζεται βάσει της Ευκλείδειας απόστασης.
 
-# Requirements 
-CMake >=3.20
-C++20 compiler (gcc 10+)
-OpenCV 4.x
-Eigen 3.x 
+Υλοποιούνται οι παρακάτω μέθοδοι:
 
-# How to install on WSL
-sudo apt install -y build-essential cmake libopencv-dev libeigen3-dev 
+- Exact Search
+- Locality Sensitive Hashing (LSH)
+- Hypercube
+- Inverted File Flat (IVFFlat)
+- Inverted File Product Quantization (IVFPQ)
 
-# Build 
-cmake -S . -B build 
-cmake --build build 
+## Δομή του project
+```text
+include/image_search/   Public headers
+src/                    Implementation and main program
+tests/                  Unit and integration tests
+data/split.txt          HPatches train/validation/test split
+CMakeLists.txt          CMake build and test targets
+Makefile                Alternative GNU Make build
+```
+Τα datasets δεν περιλαμβάνονται στο repository.
 
-# Run
-./build/image_search
+## Ροή Δεδομένων και Αλγοριθμικές Αποφάσεις
+1.Dataset & Split: Το πρόγραμμα διαβάζει το `split.txt` και φορτώνει τις ακολουθίες. Η εικόνα `I1` είναι το query και οι `I2-I6` αποτελούν τη βάση.
+2.SIFT Extraction: Εξάγονται SIFT descriptors από τις εικόνες εκπαίδευσης (έως `S` ανά εικόνα).
+3.K-Means Vocabulary: Εκπαιδεύεται το οπτικό λεξιλόγιο με `K` κέντρα χρησιμοποιώντας τον αλγόριθμο K-Means++.
+4.Vectorization: Κάθε εικόνα (από το HPatches και το MIRFlickr) μετατρέπεται σε ένα κανονικοποιημένο ιστόγραμμα `K` διαστάσεων .
+5.Indexing & Search: Χτίζεται το ευρετήριο της μεθόδου και εκτελείται η αναζήτηση για κάθε query με βάση την Ευκλείδεια απόσταση.
 
-# Common Parameters
--hp <path>: κατάλογος του HPatches.
--mir <path>: κατάλογος του MIRFlickr-25K.
--split <file>: αρχείο με τον διαχωρισμό training,
-validation και test.
--vocab <int>: αριϑμός K των κέντρων του kmeans των SIFT descriptors.
--S <int>: μέγιστο πλήϑος SIFT descriptors ανά training image για την εκπαίδευση του k-means.
--D <int>: πλήθος εικόνων MIRFlickr. 
--set <validation|test>: σύνολο queries.
--o <output file>: αρχείο εξόδου.
--seed <int>: φύτρο ψευδοτυχαίων αριθμών.
+## OpenMP
+Εκπαίδευση (Training): Χρησιμοποιείται η βιβλιοθήκη OpenMP για την επιτάχυνση του αλγορίθμου K-Means (παράλληλη ανάθεση διανυσμάτων σε κέντρα και ενημέρωση κέντρων).
+Αναζήτηση (Search): Η φάση της αναζήτησης εκτελείται αυστηρά σειριακά (σε ένα νήμα) για όλες τις μεθόδους. Αυτό διασφαλίζει ότι οι μετρούμενοι χρόνοι απόκρισης (Average Query Time) είναι δίκαιοι και άμεσα συγκρίσιμοι μεταξύ των αλγορίθμων.
 
-# Search Method Selection (choose one)
+## Απαιτήσεις
+- Linux
+- CMake 3.20 ή νεότερο
+- C++20 compiler, όπως GCC 10+
+- OpenCV 4.x
+- OpenMP
+
+Σε Ubuntu/WSL:
+```bash
+sudo apt update
+sudo apt install -y build-essential cmake libopencv-dev
+```
+
+## Δεδομένα
+Χρειάζονται:
+1. Το πλήρες HPatches dataset. Κάθε sequence πρέπει να βρίσκεται σε δικό
+   του υποκατάλογο και να περιέχει τις έξι εικόνες `.ppm`.
+2. Το MIRFlickr-25K. Οι εικόνες `.jpg` ή `.png` χρησιμοποιούνται
+   μόνο ως distractors και δεν συμμετέχουν στην εκπαίδευση του λεξικού.
+3. Ένα split file, συγκεκριμένα το data/split.txt όπου το περιεχόμενο του είναι της μορφής:
+
+   ```text
+   sequence_name train|validation|test
+   ```
+
+Η εικόνα I1 κάθε sequence είναι query και οι I2 έως I6 είναι οι πέντε
+σχετικές εικόνες. Για κάθε query set η βάση περιέχει τις σχετικές εικόνες
+του συγκεκριμένου set και αν ζητηθεί, τις πρώτες D έγκυρες εικόνες
+MIRFlickr με αύξουσα σειρά ονόματος.
+
+## Μεταγλώττιση με CMake
+```bash
+cmake -S . -B build
+cmake --build build
+```
+
+Το κύριο εκτελέσιμο είναι το `build/image_search`. Το CMake δημιουργεί
+επίσης ξεχωριστά executables για τα tests.
+
+Η διαδρομή CMake δηλώνει ρητά την εξάρτηση OpenMP και δημιουργεί όλα τα
+targets του project.
+
+## Εκτέλεση
+Παράδειγμα εκτέλεσης IVFFlat:
+```bash
+./build/image_search \
+  -hp /path/to/hpatches \
+  -mir /path/to/mirflickr \
+  -split data/split.txt \
+  -vocab 256 \
+  -S 500 \
+  -D 10000 \
+  -set validation \
+  -o output_ivfflat.txt \
+  -ivfflat \
+  -kclusters 100 \
+  -nprobe 10 \
+  -seed 1
+```
+
+Το `-mir` απαιτείται μόνο όταν `D > 0`. Για `D = 0` μπορεί να παραλειφθεί.
+Το `-set` παίρνει μόνο τις τιμές `validation` ή `test`, ενώ πρέπει να
+επιλεγεί ακριβώς μία μέθοδος αναζήτησης.
+
+### Κοινές παράμετροι
+
+|       Παράμετρος        |                      Περιγραφή                           |
+|-------------------------|----------------------------------------------------------|
+| `-hp <path>`            | Διαδρομή του HPatches. Απαιτείται                        |
+| `-mir <path>`           | Διαδρομή του MIRFlickr-25K. Απαιτείται όταν `D > 0`.     |
+| `-split <file>`         | Αρχείο split για train, validation και test. Απαιτείται. |
+| `-vocab <int>`          | Αριθμός κέντρων του k-means λεξικού.                     |
+| `-S <int>`              | Μέγιστος αριθμός SIFT descriptors ανά training εικόνα.   |
+| `-D <int>`              | Αριθμός MIRFlickr distractors, από `0` έως `25000`.      |
+| `-set <validation\test> | Σύνολο queries.                                          |
+| `-o <file>`             | Αρχείο εξόδου.                                           |
+| `-seed <int>`           | Seed για τις τυχαίες διαδικασίες.                        |
+
+### Επιλογή μεθόδου
+Χρησιμοποιείται ακριβώς μία από τις ακόλουθες σημαίες:
+```text
 -exact
 -lsh
 -hypercube
 -ivfflat
 -ivfpq
+```
 
-# Method-Specific Parameters (Optional, defaults apply)
-**LSH (`-lsh`):**
--k <int>: πλήθος των συναρτήσεων h_i. Default: 4.
--L <int>: πλήθος των πινάκων κατακερματισμού. Default: 5.
--w <double>: μήκος του κελιού επί της ευθείας προβολής. Default: 0.05.
+### Παράμετροι ανά μέθοδο
 
-**Hypercube (`-hypercube`):**
--kproj <int>: διάσταση d' του υπερκύβου στον οποίο προβάλλονται τα σημεία.  Default: 10.
--w <double>: μήκος του κελιού επί της ευθείας προβολής. Default: 0.05.
--M <int>: μέγιστο πλήθος υποψήφιων σημείων που ελέγχονται. Default: 500.
--probes <int>: μέγιστο πλήθος κορυφών του υπερκύβου που ελέγχονται Default: 10.
+**LSH (`-lsh`)**
 
-**IVFFlat (`-ivfflat`):**
--kclusters <int>: πλήθος συστάδων του ευρετηρίου. Default: ⌈√n⌉.
--nprobe <int>: πλήθος των πλησιέστερων συστάδων που ελέγχονται κατά την αναζήτηση. Default: 5.
+|  Παράμετρος   | Προεπιλογή |              Περιγραφή             |
+|---------------|------------|------------------------------------|
+| `-k <int>`    |     `4`    | Αριθμός hash functions ανά πίνακα. |
+| `-L <int>`    |    `15`    | Αριθμός hash tables.               |
+| `-w <double>` |   `0.1`    | Μήκος κελιού προβολής.             |
 
-**IVFPQ (`-ivfpq`):**
--kclusters <int>: πλήϑος συστάδων του ευρετηρίου. Default: ⌈√n⌉.
--nprobe <int>:πλήϑος συστάδων που ελέγχονται. Default: 5.
--M <int>: Το K πρέπει να διαιρείται αkριβώς με το M. Default: 16.
--nbits <int>: Kάϑε υποχώρος συσταδοποιείται σε 2^nbits συστάδες. Default: 8 (256 συστάδες).
+**Hypercube (`-hypercube`)**
+
+|    Παράμετρος   | Προεπιλογή |                Περιγραφή                 |
+|-----------------|------------|------------------------------------------|
+|  `-kproj <int>` |    `10`    | Διάσταση του υπερκύβου.                  |
+|  `-w <double>`  |   `0.05`   | Μήκος κελιού προβολής.                   |
+|    `-M <int>`   |    `700`   | Μέγιστος αριθμός υποψήφιων σημείων.      |
+| `-probes <int>` |    `500`    | Μέγιστος αριθμός κορυφών που ελέγχονται. |
+
+**IVFFlat (`-ivfflat`)**
+
+|     Παράμετρος     |    Προεπιλογή   |                   Περιγραφή                   |
+|--------------------|-----------------|-----------------------------------------------|
+| `-kclusters <int>` |       `33`      | Αριθμός clusters του ευρετηρίου.              |
+| `-nprobe <int>`    |       `4`       | Αριθμός κοντινότερων clusters που ελέγχονται. |
+
+**IVFPQ (`-ivfpq`)**
+
+|        Παράμετρος       |   Προεπιλογή   |              Περιγραφή               |
+|-------------------------|----------------|--------------------------------------|
+| `-kclusters <int>`      |      `33`      | Αριθμός clusters του IVF ευρετηρίου. |
+| `-nprobe <int>`         |       `4`      | Αριθμός clusters που ελέγχονται.     |
+| `-M <int>`              |      `16`      | Αριθμός υποδιανυσμάτων του PQ. vocab διαιρείται ακριβώς με M. |
+| `-nbits <int>`          |       `8`      | Bits ανά υποχώρο με codebook μεγέθους `2^nbits` και μέγιστο `8`. |
+
+## Έξοδος και αξιολόγηση
+Για κάθε query το πρόγραμμα γράφει έως δέκα αποτελέσματα και:
+- `Recall@5`
+- `Recall@10`
+- `AP@10`
+
+Στο τέλος γράφονται `Mean Recall@5`, `Mean Recall@10`, `mAP@10` και ο
+μέσος χρόνος query σε milliseconds. Ο χρόνος αφορά μόνο την αναζήτηση μετά
+τη δημιουργία του query vector και δεν περιλαμβάνει φόρτωση εικόνων,
+εξαγωγή SIFT, δημιουργία διανυσμάτων ή κατασκευή ευρετηρίου.
+
+## Tests
+Μετά το build, τα test executables βρίσκονται στον φάκελο `build/`:
+```bash
+./build/test_dataset
+./build/test_evaluation
+./build/test_exact
+./build/test_exact_integration
+./build/test_hypercube
+./build/test_ivfflat
+./build/test_ivfpq
+./build/test_kmeans
+./build/test_lsh
+./build/test_output
+./build/test_representation
+./build/test_sampler
+./build/test_sift
+```
+
+Τα tests που φορτώνουν εικόνες ή datasets χρειάζονται τα αντίστοιχα δεδομένα
+στο περιβάλλον εκτέλεσης.

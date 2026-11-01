@@ -1,5 +1,4 @@
-exp_*.txt
-test_*.txt
+exp*.txt 
 output*.txt
 build/
 make/
