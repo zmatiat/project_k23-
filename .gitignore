@@ -1,4 +1,5 @@
 exp*.txt 
+Makefile 
 output*.txt
 build/
 make/
