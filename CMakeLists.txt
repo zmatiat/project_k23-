@@ -5,7 +5,6 @@ set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
 find_package(OpenCV REQUIRED)
-find_package(Eigen3 REQUIRED)
 find_package(OpenMP REQUIRED)
 
 add_compile_options(-O3 -march=native)
@@ -38,7 +37,6 @@ target_include_directories(image_search PRIVATE
 # Link OpenCV
 target_link_libraries(image_search PRIVATE 
     ${OpenCV_LIBS}
-    Eigen3::Eigen
     OpenMP::OpenMP_CXX
 )
 
@@ -197,7 +195,6 @@ target_include_directories(test_ivfflat PRIVATE include)
 
 target_link_libraries(test_ivfflat PRIVATE
     ${OpenCV_LIBS}
-    Eigen3::Eigen
     OpenMP::OpenMP_CXX
 )
 
@@ -215,6 +212,5 @@ target_include_directories(test_ivfpq PRIVATE
 
 target_link_libraries(test_ivfpq PRIVATE
     ${OpenCV_LIBS}
-    Eigen3::Eigen
     OpenMP::OpenMP_CXX
 )
