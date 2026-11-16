@@ -223,3 +223,10 @@ add_executable(test_sift_matching
 
 target_include_directories(test_sift_matching PRIVATE include)
 target_link_libraries(test_sift_matching PRIVATE ${OpenCV_LIBS})
+
+add_executable(test_homography
+    tests/test_homography.cpp
+    src/homography.cpp
+)
+target_include_directories(test_homography PRIVATE include)
+target_link_libraries(test_homography PRIVATE ${OpenCV_LIBS})
