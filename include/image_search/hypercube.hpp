@@ -2,6 +2,7 @@
 #include <vector>
 #include <random>
 #include <cstdint>
+#include <unordered_map>
 #include <utility>
 
 namespace image_search {
@@ -27,8 +28,9 @@ private:
     
     std::vector<std::vector<double>> a_;
     std::vector<double> b_;
+    mutable std::vector<std::unordered_map<int, int>> bit_assignments_;
     
-    std::mt19937 rng_;
+    mutable std::mt19937 rng_;
 
     int compute_hash(const std::vector<double>& vec) const;
 };
