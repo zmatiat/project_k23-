@@ -14,6 +14,7 @@ Hypercube::Hypercube(int kproj, double w , int dims, unsigned int seed)
     // Initialize the parameters for the hash functions
     a_.resize(kproj_, std::vector<double>(dims_));
     b_.resize(kproj_);
+    bit_assignments_.resize(kproj_);
 
     std::normal_distribution<double> dist_a(0.0, 1.0);       // a_i ~ N(0,1)
     std::uniform_real_distribution<double> dist_b(0.0, w_);  // b_i ~ U(0,w)
@@ -36,7 +37,16 @@ int Hypercube::compute_hash(const std::vector<double>& vec) const {
             dot_product += a_[i][d] * vec[d];
         }
         int h_i = static_cast<int>(std::floor((dot_product + b_[i]) / w_));
-        hash_value |= (h_i & 1) << i; // use only the least significant bit
+
+        //Map each projection cell to a random bit. The mapping must be
+        //persistent so that the same cell gets the same cube coordinate.
+        auto& assignments = bit_assignments_[i];
+        auto assignment = assignments.find(h_i);
+        if (assignment == assignments.end()) {
+            std::uniform_int_distribution<int> bit_distribution(0, 1);
+            assignment = assignments.emplace(h_i, bit_distribution(rng_)).first;
+        }
+        hash_value |= assignment->second << i;
     }
     return hash_value;
 }
