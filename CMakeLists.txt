@@ -14,6 +14,7 @@ add_executable(image_search
     src/main.cpp
     src/dataset.cpp
     src/sift_extract.cpp
+    src/sift_matching.cpp
     src/descriptor_pool.cpp
     src/kmeans.cpp 
     src/representation.cpp
@@ -214,3 +215,11 @@ target_link_libraries(test_ivfpq PRIVATE
     ${OpenCV_LIBS}
     OpenMP::OpenMP_CXX
 )
+
+add_executable(test_sift_matching
+    tests/test_sift_matching.cpp
+    src/sift_matching.cpp
+)
+
+target_include_directories(test_sift_matching PRIVATE include)
+target_link_libraries(test_sift_matching PRIVATE ${OpenCV_LIBS})

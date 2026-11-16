@@ -26,20 +26,23 @@ cv::Mat load_image(const std :: filesystem ::path & path){
     return image;
 }
 
-cv::Mat extract_sift (const cv::Mat& image){
-    
+SiftFeatures extract_sift_features(const cv::Mat& image) {
     if (image.empty()) {
         throw std::runtime_error("Input image is empty");
     }
+
+    SiftFeatures features;
+    auto sift = cv::SIFT::create();
+    // Detect keypoints and compute the corresponding descriptor rows.
+    // noArray() means that no mask restricts the image region being processed.
+    sift->detectAndCompute(image, cv::noArray(), features.keypoints, features.descriptors);
     
-    std::vector<cv::KeyPoint> keypoints;
-    cv::Mat descriptors; //the 128-dimensional descriptor for each keypoint
-    auto sift = cv::SIFT::create(); 
-    sift->detectAndCompute(image, cv::noArray(), keypoints, descriptors);//execute the SIFT algorithm to detect keypoints and compute descriptor
-    //return only descriptors 
-    //reminder that image might not have any descriptors (the file that calls this function should handle that case)
-    return descriptors;
+    return features;
 }
 
+cv::Mat extract_sift(const cv::Mat& image) {
+    // Preserve the descriptor-only interface used by the BoVW pipeline.
+    return extract_sift_features(image).descriptors;
+}
 
 }
