@@ -21,4 +21,6 @@ std::optional<NormalizedPoints> normalize_points(const std::vector<cv::Point2d>&
 // Returns nullopt for degenerate data or an invalid homography.
 std::optional<cv::Matx33d> estimate_homography_dlt(const std::vector<PointMatch>& matches);
 
+// True if the four matches cannot reliably define a homography.
+bool is_degenerate_sample(const std::vector<PointMatch>& matches);
 }

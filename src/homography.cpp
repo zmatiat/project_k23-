@@ -62,4 +62,72 @@ std::optional<NormalizedPoints> normalize_points(
     return result;
 }
 
+bool is_degenerate_sample(const std::vector<PointMatch>& matches) {
+    if (matches.size() != 4) {
+        return true; 
+    }
+
+    std::vector<cv::Point2d> query_points;
+    std::vector<cv::Point2d> candidate_points;
+
+    for (const auto& match : matches) {
+        query_points.push_back(match.query);
+        candidate_points.push_back(match.candidate);
+    }
+
+    // Normalization also rejects non-finite or collapsed inputs.
+    const auto query = normalize_points(query_points);
+    const auto candidate = normalize_points(candidate_points);
+
+    if (!query || !candidate) {
+        return true;
+    }
+
+    const auto degenerate_points = [](const std::vector<cv::Point2d>& points) {
+        constexpr double duplicate_tolerance = 1e-8;
+        constexpr double collinear_tolerance = 1e-4;
+
+        //Reject identical or nearly identical normalized points.
+        for (std::size_t i = 0; i < points.size(); ++i) {
+            for (std::size_t j = i + 1; j < points.size(); ++j) {
+                const double distance = std::hypot(points[i].x - points[j].x, points[i].y - points[j].y);
+
+                if (distance < duplicate_tolerance) {
+                    return true;
+                }
+            }
+        }
+
+        // Examine every triple: four triples for four points. 
+        for (std::size_t i = 0; i < points.size(); ++i) {
+            for (std::size_t j = i + 1; j < points.size(); ++j) {
+                for (std::size_t k = j + 1; k < points.size(); ++k) {
+                    const auto ab = points[j] - points[i];
+                    const auto ac = points[k] - points[i];
+                    const auto bc = points[k] - points[j];
+
+                    const double cross = ab.x * ac.y - ab.y * ac.x;
+
+                    // L² is the largest squared side length.
+                    const double largest_side_squared = std::max({ab.dot(ab), ac.dot(ac), bc.dot(bc)});
+                    
+                    if (largest_side_squared == 0.0) {
+                        return true; 
+                    }
+
+                    const double eta = std::abs(cross) / largest_side_squared;
+
+                    if (eta < collinear_tolerance) {
+                        return true; 
+                    }
+                }
+            }
+        }
+
+        return false;
+    };
+
+    // Degeneracy in either image invalidates the sample.
+    return degenerate_points(query->points) || degenerate_points(candidate->points);
+}
 } // namespace image_search
