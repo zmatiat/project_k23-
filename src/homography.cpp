@@ -192,19 +192,82 @@ std::optional<cv::Matx33d> estimate_homography_dlt(const std::vector<PointMatch>
         return std::nullopt;
     }
 
+    // Eight independent directions are needed to determine a homography.
+    // For noisy refit data all nine singular values may be nonzero, so we
+    // check the eighth, not whether the ninth is exactly zero.
+    constexpr double rank_tolerance = 1e-12;
+    const auto& singular_values = svd.singularValues();
+    if (!singular_values.allFinite() || singular_values(0) <= 0.0 ||
+        singular_values(7) / singular_values(0) <= rank_tolerance) {
+        return std::nullopt;
+    }
+
     // The final column of V minimizes ||A*h|| subject to ||h|| = 1.
     const Eigen::VectorXd h = svd.matrixV().col(8);
 
     // Reshape by rows, matching the coefficient order in A.
     Eigen::Matrix3d Hn;
-    Hn << h(0), h(1), h(2), h(3), h(4), h(5), h(6), h(7), h(8);
+    Hn << h(0), h(1), h(2),
+          h(3), h(4), h(5),
+          h(6), h(7), h(8);
     
     if (!Hn.allFinite()) {
         return std::nullopt;
     }
 
-    // Temporary: rank checks, denormalization and H validation come next.
-    return std::nullopt;
+    // Copy T and T' explicitly: cv::Matx and Eigen have different default
+    // memory layouts, so a raw memory copy could transpose the matrices.
+    Eigen::Matrix3d T;
+    Eigen::Matrix3d T_candidate;
+    for (int row = 0; row < 3; ++row) {
+        for (int col = 0; col < 3; ++col) {
+            T(row, col) = query_normalized->transform(row, col);
+            T_candidate(row, col) = candidate_normalized->transform(row, col);
+        }
+    }
+
+    // Undo normalization: query pixels -> normalized query -> normalized
+    // candidate -> candidate pixels.
+    Eigen::Matrix3d H = T_candidate.inverse() * Hn * T;
+    if (!H.allFinite()) {
+        return std::nullopt;
+    }
+
+    // H is defined up to scale. Do not divide by H(2,2), which may be zero
+    // for a valid homography. Scale by the largest absolute coefficient.
+    const double matrix_scale = H.cwiseAbs().maxCoeff();
+    if (matrix_scale <= 0.0) {
+        return std::nullopt;
+    }
+    H /= matrix_scale;
+
+    // A ratio of singular values tests invertibility independently of scale.
+    const Eigen::JacobiSVD<Eigen::Matrix3d> h_svd(H);
+    const auto& h_values = h_svd.singularValues();
+    if (h_svd.info() != Eigen::Success || !h_values.allFinite() || h_values(0) <= 0.0 || h_values(2) / h_values(0) <= rank_tolerance) {
+        return std::nullopt;
+    }
+
+    // Input points must project to finite coordinates. Use a relative
+    // denominator threshold, as in the tutorial, before dividing by w.
+    constexpr double projection_tolerance = 1e-12;
+    for (const auto& point : query_points) {
+        const Eigen::Vector3d p(point.x, point.y, 1.0);
+        const Eigen::Vector3d projected = H * p;
+        const double threshold = projection_tolerance * H.row(2).norm() * p.norm();
+        if (!projected.allFinite() || std::abs(projected(2)) <= threshold || !std::isfinite(projected(0) / projected(2)) || !std::isfinite(projected(1) / projected(2))) {
+            return std::nullopt;
+        }
+    }
+
+    // Keep the public interface in OpenCV types for matching and RANSAC.
+    cv::Matx33d result;
+    for (int row = 0; row < 3; ++row) {
+        for (int col = 0; col < 3; ++col) {
+            result(row, col) = H(row, col);
+        }
+    }
+    return result;
 
 }
 
