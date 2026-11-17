@@ -1,8 +1,9 @@
 #include "image_search/homography.hpp"
-
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <Eigen/Dense>
+#include <Eigen/SVD>
 
 namespace image_search {
 
@@ -147,7 +148,7 @@ std::optional<cv::Matx33d> estimate_homography_dlt(const std::vector<PointMatch>
     query_points.reserve(matches.size());
     candidate_points.reserve(matches.size());
 
-    // Preserve corrsepondence: query points[i] matches candidate points[i].
+    // Preserve correspondence: query_points[i] matches candidate_points[i].
     for (const auto& match : matches) {
         query_points.push_back(match.query);
         candidate_points.push_back(match.candidate);
@@ -161,13 +162,12 @@ std::optional<cv::Matx33d> estimate_homography_dlt(const std::vector<PointMatch>
         return std::nullopt;
     }
     
-    const int count = static_cast<int>(matches.size());
+    const Eigen::Index count = static_cast<Eigen::Index>(matches.size());
 
-    // Each correspondence contributes two equations.
-    // CV_64F stores double values.
-    cv::Mat A = cv::Mat::zeros(count * 2, 9, CV_64F);
+    // Each correspondence contributes two equations, stored as doubles.
+    Eigen::MatrixXd A = Eigen::MatrixXd::Zero(2 * count, 9);
 
-    for (int i = 0; i < count; ++i) {
+    for (Eigen::Index i = 0; i < count; ++i) {
         const auto& source = query_normalized->points[i];
         const auto& target = candidate_normalized->points[i];
 
@@ -178,25 +178,32 @@ std::optional<cv::Matx33d> estimate_homography_dlt(const std::vector<PointMatch>
 
         // First equation:
         // -x*h11 - y*h12 - h13 + u*x*h31 + u*y*h32 + u*h33 = 0
-        double* row_x = A.ptr<double>(i * 2);
-        row_x[0] = -x; 
-        row_x[1] = -y;
-        row_x[2] = -1.0;
-        row_x[6] = u * x;
-        row_x[7] = u * y;
-        row_x[8] = u;
+        A.row(2 * i) << -x, -y, -1.0, 0.0, 0.0, 0.0, u * x, u * y, u;
 
         // Second equation:
         // -x*h21 - y*h22 - h23 + v*x*h31 + v*y*h32 + v*h33 = 0
-        double* row_y = A.ptr<double>(i * 2 + 1);
-        row_y[3] = -x;
-        row_y[4] = -y;
-        row_y[5] = -1.0;
-        row_y[6] = v * x;
-        row_y[7] = v * y;
-        row_y[8] = v;
+        A.row(2 * i + 1) << 0.0, 0.0, 0.0, -x, -y, -1.0, v * x, v * y, v;
     }
 
+    // Compute SVD directly on A. Full V includes the ninth nullspace
+    // direction even when four matches produce an 8x9 matrix.
+    Eigen::JacobiSVD<Eigen::MatrixXd> svd(A, Eigen::ComputeFullV);
+    if (svd.info() != Eigen::Success) {
+        return std::nullopt;
+    }
+
+    // The final column of V minimizes ||A*h|| subject to ||h|| = 1.
+    const Eigen::VectorXd h = svd.matrixV().col(8);
+
+    // Reshape by rows, matching the coefficient order in A.
+    Eigen::Matrix3d Hn;
+    Hn << h(0), h(1), h(2), h(3), h(4), h(5), h(6), h(7), h(8);
+    
+    if (!Hn.allFinite()) {
+        return std::nullopt;
+    }
+
+    // Temporary: rank checks, denormalization and H validation come next.
     return std::nullopt;
 
 }

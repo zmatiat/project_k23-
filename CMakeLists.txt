@@ -6,6 +6,7 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
 find_package(OpenCV REQUIRED)
 find_package(OpenMP REQUIRED)
+find_package(Eigen3 REQUIRED)
 
 add_compile_options(-O3 -march=native)
 
@@ -229,4 +230,4 @@ add_executable(test_homography
     src/homography.cpp
 )
 target_include_directories(test_homography PRIVATE include)
-target_link_libraries(test_homography PRIVATE ${OpenCV_LIBS})
+target_link_libraries(test_homography PRIVATE ${OpenCV_LIBS} Eigen3::Eigen)
