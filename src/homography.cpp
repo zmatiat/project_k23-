@@ -160,6 +160,42 @@ std::optional<cv::Matx33d> estimate_homography_dlt(const std::vector<PointMatch>
     if (!query_normalized || !candidate_normalized) {
         return std::nullopt;
     }
+    
+    const int count = static_cast<int>(matches.size());
+
+    // Each correspondence contributes two equations.
+    // CV_64F stores double values.
+    cv::Mat A = cv::Mat::zeros(count * 2, 9, CV_64F);
+
+    for (int i = 0; i < count; ++i) {
+        const auto& source = query_normalized->points[i];
+        const auto& target = candidate_normalized->points[i];
+
+        const double x = source.x;
+        const double y = source.y;
+        const double u = target.x;
+        const double v = target.y;
+
+        // First equation:
+        // -x*h11 - y*h12 - h13 + u*x*h31 + u*y*h32 + u*h33 = 0
+        double* row_x = A.ptr<double>(i * 2);
+        row_x[0] = -x; 
+        row_x[1] = -y;
+        row_x[2] = -1.0;
+        row_x[6] = u * x;
+        row_x[7] = u * y;
+        row_x[8] = u;
+
+        // Second equation:
+        // -x*h21 - y*h22 - h23 + v*x*h31 + v*y*h32 + v*h33 = 0
+        double* row_y = A.ptr<double>(i * 2 + 1);
+        row_y[3] = -x;
+        row_y[4] = -y;
+        row_y[5] = -1.0;
+        row_y[6] = v * x;
+        row_y[7] = v * y;
+        row_y[8] = v;
+    }
 
     return std::nullopt;
 
