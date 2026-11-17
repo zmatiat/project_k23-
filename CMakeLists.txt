@@ -16,6 +16,8 @@ add_executable(image_search
     src/dataset.cpp
     src/sift_extract.cpp
     src/sift_matching.cpp
+    src/ransac.cpp  
+    src/homography.cpp
     src/descriptor_pool.cpp
     src/kmeans.cpp 
     src/representation.cpp
@@ -28,6 +30,7 @@ add_executable(image_search
     src/hypercube.cpp
     src/ivfflat.cpp
     src/ivfpq.cpp
+    
     #Here i will add more cpp files after creating them 
 )
 
@@ -40,6 +43,7 @@ target_include_directories(image_search PRIVATE
 target_link_libraries(image_search PRIVATE 
     ${OpenCV_LIBS}
     OpenMP::OpenMP_CXX
+    Eigen3::Eigen
 )
 
 # Enable warnings 
@@ -231,3 +235,14 @@ add_executable(test_homography
 )
 target_include_directories(test_homography PRIVATE include)
 target_link_libraries(test_homography PRIVATE ${OpenCV_LIBS} Eigen3::Eigen)
+
+add_executable(test_ransac
+    tests/test_ransac.cpp
+    src/ransac.cpp
+    src/homography.cpp
+)
+target_include_directories(test_ransac PRIVATE include)
+target_link_libraries(test_ransac PRIVATE 
+    ${OpenCV_LIBS} 
+    Eigen3::Eigen
+)
