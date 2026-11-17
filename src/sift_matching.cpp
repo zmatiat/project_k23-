@@ -15,8 +15,7 @@ void validate_features(const SiftFeatures& features) {
     if (descriptors.empty()) {
         return;
     }
-    if (descriptors.dims != 2 || descriptors.type() != CV_32F ||
-        descriptors.cols != 128 || !cv::checkRange(descriptors)) {
+    if (descriptors.dims != 2 || descriptors.type() != CV_32F || descriptors.cols != 128 || !cv::checkRange(descriptors)) {
         throw std::invalid_argument("Expected finite CV_32F SIFT descriptors with 128 columns");
     }
     for (const auto& keypoint : features.keypoints) {
@@ -28,9 +27,7 @@ void validate_features(const SiftFeatures& features) {
 
 } // namespace
 
-std::vector<PointMatch> match_sift(const SiftFeatures& query,
-                                 const SiftFeatures& candidate,
-                                 double rho) {
+std::vector<PointMatch> match_sift(const SiftFeatures& query, const SiftFeatures& candidate, double rho) {
     if (!std::isfinite(rho) || rho <= 0.0 || rho >= 1.0) {
         throw std::invalid_argument("Lowe ratio rho must be between 0 and 1");
     }
@@ -54,8 +51,7 @@ std::vector<PointMatch> match_sift(const SiftFeatures& query,
             const float* candidate_descriptor = candidate.descriptors.ptr<float>(j);
             double distance_squared = 0.0;
             for (int k = 0; k < 128; ++k) {
-                const double diff = static_cast<double>(query_descriptor[k])
-                                  - static_cast<double>(candidate_descriptor[k]);
+                const double diff = static_cast<double>(query_descriptor[k]) - static_cast<double>(candidate_descriptor[k]);
                 distance_squared += diff * diff;
             }
 
@@ -71,8 +67,7 @@ std::vector<PointMatch> match_sift(const SiftFeatures& query,
 
         // Squaring d1 < rho*d2 also squares rho. Strict comparison rejects ties.
         if (best_squared < rho * rho * second_squared) {
-            matches.push_back({query.keypoints[i].pt,
-                               candidate.keypoints[best_index].pt});
+            matches.push_back({query.keypoints[i].pt, candidate.keypoints[best_index].pt});
         }
     }
     return matches;

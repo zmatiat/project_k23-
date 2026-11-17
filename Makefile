@@ -13,6 +13,7 @@ src/dataset.cpp \
 src/distance.cpp \
 src/ranking.cpp \
 src/sift_extract.cpp \
+src/sift_matching.cpp \
 src/evaluation.cpp \
 src/descriptor_pool.cpp \
 src/output.cpp \
