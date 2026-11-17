@@ -130,4 +130,39 @@ bool is_degenerate_sample(const std::vector<PointMatch>& matches) {
     // Degeneracy in either image invalidates the sample.
     return degenerate_points(query->points) || degenerate_points(candidate->points);
 }
+
+std::optional<cv::Matx33d> estimate_homography_dlt(const std::vector<PointMatch>& matches) {
+    if (matches.size() < 4) {
+        return std::nullopt;
+    }
+
+    // The minimal sample must not contain a degenerate configuration.
+    if (matches.size() == 4 && is_degenerate_sample(matches)) {
+        return std::nullopt;
+    }
+
+    std::vector<cv::Point2d> query_points;
+    std::vector<cv::Point2d> candidate_points;
+
+    query_points.reserve(matches.size());
+    candidate_points.reserve(matches.size());
+
+    // Preserve corrsepondence: query points[i] matches candidate points[i].
+    for (const auto& match : matches) {
+        query_points.push_back(match.query);
+        candidate_points.push_back(match.candidate);
+    }
+
+    // Each image needs its own normalization transform.
+    const auto query_normalized = normalize_points(query_points);
+    const auto candidate_normalized = normalize_points(candidate_points);
+
+    if (!query_normalized || !candidate_normalized) {
+        return std::nullopt;
+    }
+
+    return std::nullopt;
+
+}
+
 } // namespace image_search
