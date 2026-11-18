@@ -6,12 +6,10 @@
 
 namespace image_search {
 
-std::vector<double> compute_image_vector(const cv::Mat& image, const cv::Mat& centers) {
+std::vector<double> compute_bovw_from_descriptors(const cv::Mat& descriptors, const cv::Mat& centers) {
     int K = centers.rows; // number of clusters 
     int dims = centers.cols; // 128 
 
-    //extract sift descriptors from the image 
-    cv::Mat descriptors = extract_sift(image);
     int n_I = descriptors.rows; // num of descriptors 
 
     // if image has no descriptors, return a zero vector
@@ -58,6 +56,10 @@ std::vector<double> compute_image_vector(const cv::Mat& image, const cv::Mat& ce
     }
 
     return histogram;
+}
+
+std::vector<double> compute_image_vector(const cv::Mat& image, const cv::Mat& centers) {
+    return compute_bovw_from_descriptors(extract_sift(image), centers);
 }
 
 } 
