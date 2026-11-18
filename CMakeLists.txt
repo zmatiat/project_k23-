@@ -10,8 +10,8 @@ find_package(Eigen3 REQUIRED)
 
 add_compile_options(-O3 -march=native)
 
-# Main executable 
-add_executable(image_search
+# Assignment 2 executable (the entry point remains src/main.cpp).
+add_executable(verify
     src/main.cpp
     src/dataset.cpp
     src/sift_extract.cpp
@@ -34,20 +34,20 @@ add_executable(image_search
     #Here i will add more cpp files after creating them 
 )
 
-target_include_directories(image_search PRIVATE
+target_include_directories(verify PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/include
 )
 
 
 # Link OpenCV
-target_link_libraries(image_search PRIVATE 
+target_link_libraries(verify PRIVATE
     ${OpenCV_LIBS}
     OpenMP::OpenMP_CXX
     Eigen3::Eigen
 )
 
 # Enable warnings 
-target_compile_options(image_search PRIVATE -Wall -Wextra -Wpedantic)
+target_compile_options(verify PRIVATE -Wall -Wextra -Wpedantic)
 
 add_executable(test_sift
     tests/test_sift.cpp
