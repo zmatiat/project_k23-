@@ -6,10 +6,14 @@
 #include <set>
 #include <fstream>
 #include <chrono>
+#include <utility>
+#include <cmath>
+#include <stdexcept>
 #include "image_search/evaluation.hpp"
 #include "image_search/output.hpp"
 #include "image_search/dataset.hpp"
 #include "image_search/sift_extract.hpp"
+#include "image_search/sift_matching.hpp"
 #include "image_search/descriptor_pool.hpp"
 #include "image_search/kmeans.hpp"
 #include "image_search/representation.hpp"
@@ -33,6 +37,12 @@ int main(int argc, char* argv[]) {
     int nprobe = 5;
     int nbits = 8;
     double w = 0.05;
+    int C = 50; // Number of candidates before geometric verification.
+    double rho = 0.8; // Lowe ratio threshold.
+    double tau = 3.0; // Reprojection threshold in pixels.
+    int T_max = 2000; // Maximum RANSAC trials, distinct from Hypercube/PQ M.
+    double p = 0.99;  // Desired RANSAC confidence.
+    int adaptive = 1; // CLI flag: 0 disables adaptation, 1 enables it.
 
     int method_counter = 0;
 
@@ -96,10 +106,64 @@ int main(int argc, char* argv[]) {
             method_counter++;
         }else if (arg == "-nbits" && i + 1 < argc) {
             nbits = std::stoi(argv[++i]);
+        }else if (arg == "-C" || arg == "-rho" || arg == "-tau" || arg == "-T" || arg == "-p" || arg == "-adaptive") {
+            if (i + 1 >= argc) {
+                std::cerr << "Error: Missing value for " << arg << ".\n";
+                return 1;
+            }
+            const std::string value = argv[++i];
+            try {
+                // Reject malformed values such as "20abc" or "2.5" for -T.
+                std::size_t consumed = 0;
+                if (arg == "-C" || arg == "-T" || arg == "-adaptive") {
+                    const int parsed = std::stoi(value, &consumed);
+                    if (arg == "-C") C = parsed;
+                    else if (arg == "-T") T_max = parsed;
+                    else adaptive = parsed;
+                } else {
+                    const double parsed = std::stod(value, &consumed);
+                    if (arg == "-rho") rho = parsed;
+                    else if (arg == "-tau") tau = parsed;
+                    else p = parsed;
+                }
+                if (consumed != value.size()) {
+                    throw std::invalid_argument("Unexpected characters");
+                }
+            } catch (const std::exception&) {
+                std::cerr << "Error: Invalid numeric value for " << arg << ": " << value << ".\n";
+                return 1;
+            }
         }else {
             std::cerr << "Error: Unknown argument " << arg << "\n";
             return 1;
         }
+    }
+
+    // Validate verification parameters before loading or processing any data.
+    if (C < 10) {
+        std::cerr << "Error: -C must be at least 10.\n";
+        return 1;
+    }
+
+    if (!std::isfinite(rho) || rho <= 0.0 || rho >= 1.0) {
+        std::cerr << "Error: -rho must be finite and strictly between 0 and 1.\n";
+        return 1;
+    }
+    if (!std::isfinite(tau) || tau <= 0.0) {
+        std::cerr << "Error: -tau must be finite and positive.\n";
+        return 1;
+    }
+    if (T_max <= 0) {
+        std::cerr << "Error: -T must be a positive integer.\n";
+        return 1;
+    }
+    if (!std::isfinite(p) || p <= 0.0 || p >= 1.0) {
+        std::cerr << "Error: -p must be finite and strictly between 0 and 1.\n";
+        return 1;
+    }
+    if (adaptive != 0 && adaptive != 1) {
+        std::cerr << "Error: -adaptive must be 0 or 1.\n";
+        return 1;
     }
 
     if (set != "validation" && set != "test") {
@@ -180,6 +244,9 @@ int main(int argc, char* argv[]) {
     // Remaining images (I2 to I6) are the database
     std::vector<std::vector<double>> database_vectors;
     std::vector<std::filesystem::path> database_paths;
+    // Keep identical indices across paths, BoVW vectors and local features.
+    // database_features[i] belongs to database_paths[i].
+    std::vector<image_search::SiftFeatures> database_features;
 
     for (const auto* query_sequence : evaluation_sequences) {
         if (query_sequence->images.size() != 6) {
@@ -189,9 +256,12 @@ int main(int argc, char* argv[]) {
 
         for (size_t i = 1; i < query_sequence->images.size(); ++i) {
             cv::Mat image = image_search::load_image(query_sequence->images[i]);
-            std::vector<double> image_vector = image_search::compute_image_vector(image, centers);
-            database_vectors.push_back(image_vector);
+            auto features = image_search::extract_sift_features(image);
+            auto image_vector = image_search::compute_bovw_from_descriptors(
+                features.descriptors, centers);
+            database_vectors.push_back(std::move(image_vector));
             database_paths.push_back(query_sequence->images[i]);
+            database_features.push_back(std::move(features));
         }
     }
 
@@ -215,16 +285,18 @@ int main(int argc, char* argv[]) {
             if (mir_count >= D) break;
 
             cv::Mat image = image_search::load_image(image_path);
-            std::vector<double> image_vector = image_search::compute_image_vector(image, centers);
+            auto features = image_search::extract_sift_features(image);
 
             // Skip images without SIFT descriptors
-            bool no_descriptors = std::all_of(image_vector.begin(), image_vector.end(), [](double val) { return val == 0.0; });
-            if (no_descriptors) {
+            if (features.descriptors.empty()) {
                 continue;
             }
 
-            database_vectors.push_back(image_vector);
+            auto image_vector = image_search::compute_bovw_from_descriptors(
+                features.descriptors, centers);
+            database_vectors.push_back(std::move(image_vector));
             database_paths.push_back(image_path);
+            database_features.push_back(std::move(features));
             ++mir_count;
         }
         
@@ -357,15 +429,19 @@ int main(int argc, char* argv[]) {
     double total_recall10 = 0.0;
     double total_ap10 = 0.0;
     double total_time_ms = 0.0;
+    double total_matching_time_ms = 0.0;
     int query_count = 0;
-    int queries_with_fewer_than_10 = 0;
+    int queries_with_fewer_than_C = 0;
 
     // for every query sequence in the evaluation set
     for (const auto* query_sequence : evaluation_sequences) {
         
-        // load the query image and compute its vector representation
+        // Extract once, outside retrieval/verification timing. The same
+        // query_features will also be used to match the retrieved candidates.
         cv::Mat query_image = image_search::load_image(query_sequence->images[0]);
-        std::vector<double> query_vector = image_search::compute_image_vector(query_image, centers);
+        auto query_features = image_search::extract_sift_features(query_image);
+        auto query_vector = image_search::compute_bovw_from_descriptors(
+            query_features.descriptors, centers);
 
         //find ground truth relevant indices for the query sequence
         std::vector<std::size_t> relevant_indices;
@@ -380,26 +456,26 @@ int main(int argc, char* argv[]) {
         // time the search
         auto start = std::chrono::high_resolution_clock::now();
         
-        std::vector<std::size_t> ranked_indices; // collect the indices of the first 10 results
+        std::vector<std::size_t> ranked_indices; // Collect up to C candidates.
 
         if (method == "exact") {
-            auto results = image_search::exact_search(query_vector, database_vectors, 10);
+            auto results = image_search::exact_search(query_vector, database_vectors, C);
             for (const auto& r : results) ranked_indices.push_back(r.index);
         } 
         else if (method == "lsh") {
-            auto results = lsh_index->search(query_vector, database_vectors, 10);
+            auto results = lsh_index->search(query_vector, database_vectors, C);
             for (const auto& r : results) ranked_indices.push_back(r.first); // LSH returns a pair of (index, distance)
         } 
         else if (method == "hypercube") {
-            auto results = hypercube_index->search(query_vector, database_vectors, M, probes, 10);
+            auto results = hypercube_index->search(query_vector, database_vectors, M, probes, C);
             for (const auto& r : results) ranked_indices.push_back(r.first);
         } 
         else if (method == "ivfflat") {
-            auto results = image_search::ivfflat_search(query_vector, database_vectors, ivf_centers, ivf_lists, nprobe, 10);
+            auto results = image_search::ivfflat_search(query_vector, database_vectors, ivf_centers, ivf_lists, nprobe, C);
             for (const auto& r : results) ranked_indices.push_back(r.index);
         } 
         else if (method == "ivfpq") {
-            auto results = image_search::ivfpq_search(query_vector, ivfpq_database_codes, ivf_centers, ivf_lists, ivfpq_codebooks, nprobe, 10);
+            auto results = image_search::ivfpq_search(query_vector, ivfpq_database_codes, ivf_centers, ivf_lists, ivfpq_codebooks, nprobe, C);
             for (const auto& r : results) ranked_indices.push_back(r.index);
         }
 
@@ -407,10 +483,30 @@ int main(int argc, char* argv[]) {
         std::chrono::duration<double, std::milli> elapsed = end - start;
         total_time_ms += elapsed.count();
 
-        // Count queries that returned fewer than 10 results
-        if (ranked_indices.size() < 10) {
-            ++queries_with_fewer_than_10;
+        // Match only the returned candidates, in their original retrieval order.
+        // Keep each database index beside its matches for the RANSAC stage.
+        struct CandidateMatches {
+            std::size_t database_index;
+            std::vector<image_search::PointMatch> matches;
+        };
+
+        const auto matching_start = std::chrono::steady_clock::now();
+        std::vector<CandidateMatches> matched_candidates;
+        matched_candidates.reserve(ranked_indices.size());
+
+        for (std::size_t idx : ranked_indices) {
+            matched_candidates.push_back({idx, image_search::match_sift(query_features, database_features.at(idx), rho)});
         }
+        const auto matching_end = std::chrono::steady_clock::now();
+        const double matching_time_ms = std::chrono::duration<double, std::milli>(matching_end - matching_start).count();
+        total_matching_time_ms += matching_time_ms;
+
+        // Count queries that returned fewer than C results
+        if (ranked_indices.size() < static_cast<std::size_t>(C)) {
+            ++queries_with_fewer_than_C;
+        }
+
+        std::cout << "Query: " << query_sequence->name << " | Candidates: " << ranked_indices.size() << " / " << C << "\n";
 
         // compute recall@5, recall@10, and AP@10 for the query
         double r5 = image_search::recall_at_k(ranked_indices, relevant_indices, 5);
@@ -440,6 +536,14 @@ int main(int argc, char* argv[]) {
             }
         }
 
+        // Diagnostics are outside timing. These counts are accepted matches,
+        // not geometric inliers; RANSAC will classify them in the next stage.
+        for (std::size_t rank = 0; rank < matched_candidates.size(); ++rank) {
+            const auto& candidate = matched_candidates[rank];
+            std::cout << "  Candidate: " << ranked_ids[rank] << " | Matches: " << candidate.matches.size() << '\n';
+        }
+        std::cout << "  Matching time: " << matching_time_ms << " ms\n";
+
         // write the output for this query to the file
         image_search::print_output(out_file, query_sequence->name, ranked_ids, r5, r10, ap10);
     }
@@ -460,13 +564,20 @@ int main(int argc, char* argv[]) {
     std::cout << "Mean Recall@10: " << mean_recall10 << "\n";
     std::cout << "mAP@10: " << map10 << "\n";
     std::cout << "Average query time: " << avg_time << " ms\n";
-    std::cout << "Queries with fewer than 10 results: " << queries_with_fewer_than_10 << " / " << query_count << "\n";
+    std::cout << "Average matching time: " << total_matching_time_ms / query_count << " ms\n";
+    std::cout << "Queries with fewer than " << C << " candidates: " << queries_with_fewer_than_C << " / " << query_count << '\n';
     std::cout << "========================================\n";
 
     // debug print
     std::cout << "D: " << D << '\n';
     std::cout << "S: " << S << '\n';
     std::cout << "Vocab: " << vocab << '\n';
+    std::cout << "C: " << C << '\n';
+    std::cout << "rho: " << rho << '\n';
+    std::cout << "tau: " << tau << '\n';
+    std::cout << "T: " << T_max << '\n';
+    std::cout << "p: " << p << '\n';
+    std::cout << "adaptive: " << adaptive << '\n';
     std::cout << "Seed: " << seed << '\n';
     std::cout << "HP: " << hp << '\n';
     std::cout << "MIR: " << mir << '\n';
