@@ -9,6 +9,11 @@
 - Inverted File Flat (IVFFlat)
 - Inverted File Product Quantization (IVFPQ)
 
+Στο branch της 2ης εργασίας το εκτελέσιμο ονομάζεται `verify`. Προς το παρόν
+εκτελεί ανάκτηση Top-C και SIFT matching με Lowe ratio test. Το DLT και ο
+RANSAC περιλαμβάνονται στο build, αλλά η κλήση του RANSAC από τη main,
+η επανακατάταξη και η αξιολόγηση ομογραφίας παραμένουν προς σύνδεση.
+
 ## Δομή του project
 ```text
 include/image_search/   Public headers
@@ -37,11 +42,13 @@ Makefile                Alternative GNU Make build
 - C++20 compiler, όπως GCC 10+
 - OpenCV 4.x
 - OpenMP
+- Eigen 3 (headers για SVD και πράξεις πινάκων)
+- pkg-config (για το Makefile)
 
 Σε Ubuntu/WSL:
 ```bash
 sudo apt update
-sudo apt install -y build-essential cmake libopencv-dev
+sudo apt install -y build-essential cmake pkg-config libopencv-dev libeigen3-dev
 ```
 
 ## Δεδομένα
@@ -63,20 +70,26 @@ MIRFlickr με αύξουσα σειρά ονόματος.
 
 ## Μεταγλώττιση με CMake
 ```bash
-cmake -S . -B build
-cmake --build build
+cmake -S . -B build -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
+cmake --build build --target verify -j2
 ```
 
-Το κύριο εκτελέσιμο είναι το `build/image_search`. Το CMake δημιουργεί
-επίσης ξεχωριστά executables για τα tests.
+Το κύριο εκτελέσιμο είναι το `build/verify`. Τα tests έχουν ξεχωριστά targets.
 
-Η διαδρομή CMake δηλώνει ρητά την εξάρτηση OpenMP και δημιουργεί όλα τα
-targets του project.
+## Μεταγλώττιση με Makefile
+
+```bash
+make -j2
+```
+
+Παράγεται το `./verify` στη ρίζα του project. Και οι δύο τρόποι build
+χρησιμοποιούν το `src/main.cpp` και συνδέουν OpenCV και OpenMP. Το Eigen
+χρησιμοποιείται ως βιβλιοθήκη headers.
 
 ## Εκτέλεση
 Παράδειγμα εκτέλεσης IVFFlat:
 ```bash
-./build/image_search \
+./build/verify \
   -hp /path/to/hpatches \
   -mir /path/to/mirflickr \
   -split data/split.txt \
@@ -88,12 +101,36 @@ targets του project.
   -ivfflat \
   -kclusters 100 \
   -nprobe 10 \
+  -C 50 \
+  -rho 0.8 \
+  -tau 3 \
+  -T 2000 \
+  -p 0.99 \
+  -adaptive 1 \
   -seed 1
 ```
 
 Το `-mir` απαιτείται μόνο όταν `D > 0`. Για `D = 0` μπορεί να παραλειφθεί.
 Το `-set` παίρνει μόνο τις τιμές `validation` ή `test`, ενώ πρέπει να
 επιλεγεί ακριβώς μία μέθοδος αναζήτησης.
+Για build με Makefile, χρησιμοποίησε `./verify` αντί για `./build/verify`.
+
+### Παράμετροι γεωμετρικής επαλήθευσης
+
+| Παράμετρος | Προεπιλογή | Έγκυρες τιμές |
+|------------|------------|--------------|
+| `-C <int>` | `50` | Τουλάχιστον `10` υποψήφιοι |
+| `-rho <double>` | `0.8` | `0 < rho < 1` |
+| `-tau <double>` | `3` | Θετικό, πεπερασμένο κατώφλι σε pixels |
+| `-T <int>` | `2000` | Θετικό μέγιστο πλήθος δοκιμών RANSAC |
+| `-p <double>` | `0.99` | `0 < p < 1` |
+| `-adaptive <0\|1>` | `1` | Ενεργοποίηση/απενεργοποίηση adaptive RANSAC |
+
+Οι `-C` και `-rho` χρησιμοποιούνται ήδη στην ανάκτηση και το matching.
+Οι `-tau`, `-T`, `-p`, `-adaptive` διαβάζονται και ελέγχονται, αλλά θα
+χρησιμοποιηθούν μετά τη σύνδεση του RANSAC. Στο terminal εμφανίζονται τα
+matches ανά υποψήφια εικόνα και ο χωριστός χρόνος matching. Οι μετρικές
+στο αρχείο εξόδου αφορούν ακόμη την αρχική κατάταξη.
 
 ### Κοινές παράμετροι
 
@@ -166,7 +203,16 @@ targets του project.
 εξαγωγή SIFT, δημιουργία διανυσμάτων ή κατασκευή ευρετηρίου.
 
 ## Tests
-Μετά το build, τα test executables βρίσκονται στον φάκελο `build/`:
+Μεταγλώττισε χωριστά τα επιθυμητά test targets, π.χ.:
+
+```bash
+cmake --build build --target test_sift_matching test_homography -j2
+./build/test_sift_matching
+./build/test_homography
+```
+
+Τα υπόλοιπα test executables δημιουργούνται επίσης στον φάκελο `build/`
+μετά το build του αντίστοιχου target:
 ```bash
 ./build/test_dataset
 ./build/test_evaluation

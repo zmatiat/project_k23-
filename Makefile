@@ -3,10 +3,12 @@ CXXFLAGS = -std=c++2a -O2 -Wall -Wextra -Wpedantic
 
 OPENCV_CFLAGS = $(shell pkg-config --cflags opencv4)
 OPENCV_LIBS = $(shell pkg-config --libs opencv4)
+EIGEN_CFLAGS = $(shell pkg-config --cflags eigen3)
+OPENMP_FLAGS = -fopenmp
 
-INCLUDES = -Iinclude $(OPENCV_CFLAGS)
+INCLUDES = -Iinclude $(OPENCV_CFLAGS) $(EIGEN_CFLAGS)
 
-TARGET = search
+TARGET = verify
 
 SRC = src/main.cpp \
 src/dataset.cpp \
@@ -14,6 +16,8 @@ src/distance.cpp \
 src/ranking.cpp \
 src/sift_extract.cpp \
 src/sift_matching.cpp \
+src/homography.cpp \
+src/ransac.cpp \
 src/evaluation.cpp \
 src/descriptor_pool.cpp \
 src/output.cpp \
@@ -28,10 +32,10 @@ src/ivfpq.cpp \
 OBJ = $(SRC:.cpp=.o)
 
 $(TARGET): $(OBJ)
-	$(CXX) $(OBJ) -o $(TARGET) $(OPENCV_LIBS)
+	$(CXX) $(CXXFLAGS) $(OPENMP_FLAGS) $(OBJ) -o $(TARGET) $(OPENCV_LIBS)
 
 %.o: %.cpp
-	$(CXX) $(CXXFLAGS) $(INCLUDES) -c $< -o $@
+	$(CXX) $(CXXFLAGS) $(OPENMP_FLAGS) $(INCLUDES) -c $< -o $@
 
 .PHONY: clean
 
