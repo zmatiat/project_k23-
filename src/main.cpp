@@ -7,6 +7,8 @@
 #include <fstream>
 #include <chrono>
 #include <utility>
+#include <cmath>
+#include <stdexcept>
 #include "image_search/evaluation.hpp"
 #include "image_search/output.hpp"
 #include "image_search/dataset.hpp"
@@ -35,6 +37,11 @@ int main(int argc, char* argv[]) {
     int nbits = 8;
     double w = 0.05;
     int C = 50; // Number of candidates before geometric verification.
+    double rho = 0.8; // Lowe ratio threshold.
+    double tau = 3.0; // Reprojection threshold in pixels.
+    int T_max = 2000; // Maximum RANSAC trials, distinct from Hypercube/PQ M.
+    double p = 0.99;  // Desired RANSAC confidence.
+    int adaptive = 1; // CLI flag: 0 disables adaptation, 1 enables it.
 
     int method_counter = 0;
 
@@ -98,17 +105,63 @@ int main(int argc, char* argv[]) {
             method_counter++;
         }else if (arg == "-nbits" && i + 1 < argc) {
             nbits = std::stoi(argv[++i]);
-        }else if (arg == "-C" && i + 1 < argc) {
-            C = std::stoi(argv[++i]);
+        }else if (arg == "-C" || arg == "-rho" || arg == "-tau" || arg == "-T" || arg == "-p" || arg == "-adaptive") {
+            if (i + 1 >= argc) {
+                std::cerr << "Error: Missing value for " << arg << ".\n";
+                return 1;
+            }
+            const std::string value = argv[++i];
+            try {
+                // Reject malformed values such as "20abc" or "2.5" for -T.
+                std::size_t consumed = 0;
+                if (arg == "-C" || arg == "-T" || arg == "-adaptive") {
+                    const int parsed = std::stoi(value, &consumed);
+                    if (arg == "-C") C = parsed;
+                    else if (arg == "-T") T_max = parsed;
+                    else adaptive = parsed;
+                } else {
+                    const double parsed = std::stod(value, &consumed);
+                    if (arg == "-rho") rho = parsed;
+                    else if (arg == "-tau") tau = parsed;
+                    else p = parsed;
+                }
+                if (consumed != value.size()) {
+                    throw std::invalid_argument("Unexpected characters");
+                }
+            } catch (const std::exception&) {
+                std::cerr << "Error: Invalid numeric value for " << arg << ": " << value << ".\n";
+                return 1;
+            }
         }else {
             std::cerr << "Error: Unknown argument " << arg << "\n";
             return 1;
         }
     }
 
-    // Validate the candidate count before loading or processing any data.
+    // Validate verification parameters before loading or processing any data.
     if (C < 10) {
         std::cerr << "Error: -C must be at least 10.\n";
+        return 1;
+    }
+
+    if (!std::isfinite(rho) || rho <= 0.0 || rho >= 1.0) {
+        std::cerr << "Error: -rho must be finite and strictly between 0 and 1.\n";
+        return 1;
+    }
+    if (!std::isfinite(tau) || tau <= 0.0) {
+        std::cerr << "Error: -tau must be finite and positive.\n";
+        return 1;
+    }
+    if (T_max <= 0) {
+        std::cerr << "Error: -T must be a positive integer.\n";
+        return 1;
+    }
+    if (!std::isfinite(p) || p <= 0.0 || p >= 1.0) {
+        std::cerr << "Error: -p must be finite and strictly between 0 and 1.\n";
+        return 1;
+    }
+    if (adaptive != 0 && adaptive != 1) {
+        std::cerr << "Error: -adaptive must be 0 or 1.\n";
         return 1;
     }
 
@@ -491,6 +544,11 @@ int main(int argc, char* argv[]) {
     std::cout << "S: " << S << '\n';
     std::cout << "Vocab: " << vocab << '\n';
     std::cout << "C: " << C << '\n';
+    std::cout << "rho: " << rho << '\n';
+    std::cout << "tau: " << tau << '\n';
+    std::cout << "T: " << T_max << '\n';
+    std::cout << "p: " << p << '\n';
+    std::cout << "adaptive: " << adaptive << '\n';
     std::cout << "Seed: " << seed << '\n';
     std::cout << "HP: " << hp << '\n';
     std::cout << "MIR: " << mir << '\n';
