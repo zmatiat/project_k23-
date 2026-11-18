@@ -33,6 +33,7 @@ int main(int argc, char* argv[]) {
     int nprobe = 5;
     int nbits = 8;
     double w = 0.05;
+    int C = 50; // Number of candidates before geometric verification.
 
     int method_counter = 0;
 
@@ -96,10 +97,18 @@ int main(int argc, char* argv[]) {
             method_counter++;
         }else if (arg == "-nbits" && i + 1 < argc) {
             nbits = std::stoi(argv[++i]);
+        }else if (arg == "-C" && i + 1 < argc) {
+            C = std::stoi(argv[++i]);
         }else {
             std::cerr << "Error: Unknown argument " << arg << "\n";
             return 1;
         }
+    }
+
+    // Validate the candidate count before loading or processing any data.
+    if (C < 10) {
+        std::cerr << "Error: -C must be at least 10.\n";
+        return 1;
     }
 
     if (set != "validation" && set != "test") {
@@ -358,7 +367,7 @@ int main(int argc, char* argv[]) {
     double total_ap10 = 0.0;
     double total_time_ms = 0.0;
     int query_count = 0;
-    int queries_with_fewer_than_10 = 0;
+    int queries_with_fewer_than_C = 0;
 
     // for every query sequence in the evaluation set
     for (const auto* query_sequence : evaluation_sequences) {
@@ -380,26 +389,26 @@ int main(int argc, char* argv[]) {
         // time the search
         auto start = std::chrono::high_resolution_clock::now();
         
-        std::vector<std::size_t> ranked_indices; // collect the indices of the first 10 results
+        std::vector<std::size_t> ranked_indices; // Collect up to C candidates.
 
         if (method == "exact") {
-            auto results = image_search::exact_search(query_vector, database_vectors, 10);
+            auto results = image_search::exact_search(query_vector, database_vectors, C);
             for (const auto& r : results) ranked_indices.push_back(r.index);
         } 
         else if (method == "lsh") {
-            auto results = lsh_index->search(query_vector, database_vectors, 10);
+            auto results = lsh_index->search(query_vector, database_vectors, C);
             for (const auto& r : results) ranked_indices.push_back(r.first); // LSH returns a pair of (index, distance)
         } 
         else if (method == "hypercube") {
-            auto results = hypercube_index->search(query_vector, database_vectors, M, probes, 10);
+            auto results = hypercube_index->search(query_vector, database_vectors, M, probes, C);
             for (const auto& r : results) ranked_indices.push_back(r.first);
         } 
         else if (method == "ivfflat") {
-            auto results = image_search::ivfflat_search(query_vector, database_vectors, ivf_centers, ivf_lists, nprobe, 10);
+            auto results = image_search::ivfflat_search(query_vector, database_vectors, ivf_centers, ivf_lists, nprobe, C);
             for (const auto& r : results) ranked_indices.push_back(r.index);
         } 
         else if (method == "ivfpq") {
-            auto results = image_search::ivfpq_search(query_vector, ivfpq_database_codes, ivf_centers, ivf_lists, ivfpq_codebooks, nprobe, 10);
+            auto results = image_search::ivfpq_search(query_vector, ivfpq_database_codes, ivf_centers, ivf_lists, ivfpq_codebooks, nprobe, C);
             for (const auto& r : results) ranked_indices.push_back(r.index);
         }
 
@@ -407,10 +416,12 @@ int main(int argc, char* argv[]) {
         std::chrono::duration<double, std::milli> elapsed = end - start;
         total_time_ms += elapsed.count();
 
-        // Count queries that returned fewer than 10 results
-        if (ranked_indices.size() < 10) {
-            ++queries_with_fewer_than_10;
+        // Count queries that returned fewer than C results
+        if (ranked_indices.size() < static_cast<std::size_t>(C)) {
+            ++queries_with_fewer_than_C;
         }
+
+        std::cout << "Query: " << query_sequence->name << " | Candidates: " << ranked_indices.size() << " / " << C << "\n";
 
         // compute recall@5, recall@10, and AP@10 for the query
         double r5 = image_search::recall_at_k(ranked_indices, relevant_indices, 5);
@@ -460,13 +471,14 @@ int main(int argc, char* argv[]) {
     std::cout << "Mean Recall@10: " << mean_recall10 << "\n";
     std::cout << "mAP@10: " << map10 << "\n";
     std::cout << "Average query time: " << avg_time << " ms\n";
-    std::cout << "Queries with fewer than 10 results: " << queries_with_fewer_than_10 << " / " << query_count << "\n";
+    std::cout << "Queries with fewer than " << C << " candidates: " << queries_with_fewer_than_C << " / " << query_count << '\n';
     std::cout << "========================================\n";
 
     // debug print
     std::cout << "D: " << D << '\n';
     std::cout << "S: " << S << '\n';
     std::cout << "Vocab: " << vocab << '\n';
+    std::cout << "C: " << C << '\n';
     std::cout << "Seed: " << seed << '\n';
     std::cout << "HP: " << hp << '\n';
     std::cout << "MIR: " << mir << '\n';
