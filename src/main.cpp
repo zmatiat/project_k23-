@@ -6,6 +6,7 @@
 #include <set>
 #include <fstream>
 #include <chrono>
+#include <utility>
 #include "image_search/evaluation.hpp"
 #include "image_search/output.hpp"
 #include "image_search/dataset.hpp"
@@ -189,6 +190,9 @@ int main(int argc, char* argv[]) {
     // Remaining images (I2 to I6) are the database
     std::vector<std::vector<double>> database_vectors;
     std::vector<std::filesystem::path> database_paths;
+    // Keep identical indices across paths, BoVW vectors and local features.
+    // database_features[i] belongs to database_paths[i].
+    std::vector<image_search::SiftFeatures> database_features;
 
     for (const auto* query_sequence : evaluation_sequences) {
         if (query_sequence->images.size() != 6) {
@@ -198,9 +202,12 @@ int main(int argc, char* argv[]) {
 
         for (size_t i = 1; i < query_sequence->images.size(); ++i) {
             cv::Mat image = image_search::load_image(query_sequence->images[i]);
-            std::vector<double> image_vector = image_search::compute_image_vector(image, centers);
-            database_vectors.push_back(image_vector);
+            auto features = image_search::extract_sift_features(image);
+            auto image_vector = image_search::compute_bovw_from_descriptors(
+                features.descriptors, centers);
+            database_vectors.push_back(std::move(image_vector));
             database_paths.push_back(query_sequence->images[i]);
+            database_features.push_back(std::move(features));
         }
     }
 
@@ -224,16 +231,18 @@ int main(int argc, char* argv[]) {
             if (mir_count >= D) break;
 
             cv::Mat image = image_search::load_image(image_path);
-            std::vector<double> image_vector = image_search::compute_image_vector(image, centers);
+            auto features = image_search::extract_sift_features(image);
 
             // Skip images without SIFT descriptors
-            bool no_descriptors = std::all_of(image_vector.begin(), image_vector.end(), [](double val) { return val == 0.0; });
-            if (no_descriptors) {
+            if (features.descriptors.empty()) {
                 continue;
             }
 
-            database_vectors.push_back(image_vector);
+            auto image_vector = image_search::compute_bovw_from_descriptors(
+                features.descriptors, centers);
+            database_vectors.push_back(std::move(image_vector));
             database_paths.push_back(image_path);
+            database_features.push_back(std::move(features));
             ++mir_count;
         }
         
@@ -372,9 +381,12 @@ int main(int argc, char* argv[]) {
     // for every query sequence in the evaluation set
     for (const auto* query_sequence : evaluation_sequences) {
         
-        // load the query image and compute its vector representation
+        // Extract once, outside retrieval/verification timing. The same
+        // query_features will also be used to match the retrieved candidates.
         cv::Mat query_image = image_search::load_image(query_sequence->images[0]);
-        std::vector<double> query_vector = image_search::compute_image_vector(query_image, centers);
+        auto query_features = image_search::extract_sift_features(query_image);
+        auto query_vector = image_search::compute_bovw_from_descriptors(
+            query_features.descriptors, centers);
 
         //find ground truth relevant indices for the query sequence
         std::vector<std::size_t> relevant_indices;
