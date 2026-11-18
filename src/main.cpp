@@ -13,6 +13,7 @@
 #include "image_search/output.hpp"
 #include "image_search/dataset.hpp"
 #include "image_search/sift_extract.hpp"
+#include "image_search/sift_matching.hpp"
 #include "image_search/descriptor_pool.hpp"
 #include "image_search/kmeans.hpp"
 #include "image_search/representation.hpp"
@@ -428,6 +429,7 @@ int main(int argc, char* argv[]) {
     double total_recall10 = 0.0;
     double total_ap10 = 0.0;
     double total_time_ms = 0.0;
+    double total_matching_time_ms = 0.0;
     int query_count = 0;
     int queries_with_fewer_than_C = 0;
 
@@ -481,6 +483,24 @@ int main(int argc, char* argv[]) {
         std::chrono::duration<double, std::milli> elapsed = end - start;
         total_time_ms += elapsed.count();
 
+        // Match only the returned candidates, in their original retrieval order.
+        // Keep each database index beside its matches for the RANSAC stage.
+        struct CandidateMatches {
+            std::size_t database_index;
+            std::vector<image_search::PointMatch> matches;
+        };
+
+        const auto matching_start = std::chrono::steady_clock::now();
+        std::vector<CandidateMatches> matched_candidates;
+        matched_candidates.reserve(ranked_indices.size());
+
+        for (std::size_t idx : ranked_indices) {
+            matched_candidates.push_back({idx, image_search::match_sift(query_features, database_features.at(idx), rho)});
+        }
+        const auto matching_end = std::chrono::steady_clock::now();
+        const double matching_time_ms = std::chrono::duration<double, std::milli>(matching_end - matching_start).count();
+        total_matching_time_ms += matching_time_ms;
+
         // Count queries that returned fewer than C results
         if (ranked_indices.size() < static_cast<std::size_t>(C)) {
             ++queries_with_fewer_than_C;
@@ -516,6 +536,14 @@ int main(int argc, char* argv[]) {
             }
         }
 
+        // Diagnostics are outside timing. These counts are accepted matches,
+        // not geometric inliers; RANSAC will classify them in the next stage.
+        for (std::size_t rank = 0; rank < matched_candidates.size(); ++rank) {
+            const auto& candidate = matched_candidates[rank];
+            std::cout << "  Candidate: " << ranked_ids[rank] << " | Matches: " << candidate.matches.size() << '\n';
+        }
+        std::cout << "  Matching time: " << matching_time_ms << " ms\n";
+
         // write the output for this query to the file
         image_search::print_output(out_file, query_sequence->name, ranked_ids, r5, r10, ap10);
     }
@@ -536,6 +564,7 @@ int main(int argc, char* argv[]) {
     std::cout << "Mean Recall@10: " << mean_recall10 << "\n";
     std::cout << "mAP@10: " << map10 << "\n";
     std::cout << "Average query time: " << avg_time << " ms\n";
+    std::cout << "Average matching time: " << total_matching_time_ms / query_count << " ms\n";
     std::cout << "Queries with fewer than " << C << " candidates: " << queries_with_fewer_than_C << " / " << query_count << '\n';
     std::cout << "========================================\n";
 
