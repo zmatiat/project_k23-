@@ -19,4 +19,16 @@ void write_summary(std::ostream& out, double mean_recall5, double mean_recall10,
     out << "Average query time: " << average_time << "\n";
 }
 
+void print_retrieval_metrics(std::ostream& out, const std::string& stage, double recall5, double recall10, double ap10) {
+    out << stage << "-Recall@5: " << recall5 << '\n'
+        << stage << "-Recall@10: " << recall10 << '\n'
+        << stage << "-AP@10: " << ap10 << '\n';
+}
+
+void write_retrieval_summary(std::ostream& out, const std::string& stage, double mean_recall5, double mean_recall10, double map10) {
+    out << "Mean" << stage << "Recall@5: " << mean_recall5 << '\n'
+        << "Mean" << stage << "Recall@10: " << mean_recall10 << '\n'
+        << "Mean" << stage << "MAP@10: " << map10 << '\n';
+}
+
 }

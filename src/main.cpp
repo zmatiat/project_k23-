@@ -9,6 +9,7 @@
 #include <utility>
 #include <cmath>
 #include <stdexcept>
+#include <limits>
 #include "image_search/evaluation.hpp"
 #include "image_search/output.hpp"
 #include "image_search/dataset.hpp"
@@ -23,6 +24,8 @@
 #include "image_search/hypercube.hpp"
 #include "image_search/ivfflat.hpp"
 #include "image_search/ivfpq.hpp"
+#include "image_search/ransac.hpp"
+#include "image_search/reranking.hpp"
 
 int main(int argc, char* argv[]) try {
     int D = 0;
@@ -446,8 +449,12 @@ int main(int argc, char* argv[]) try {
     double total_recall5 = 0.0;
     double total_recall10 = 0.0;
     double total_ap10 = 0.0;
+    double total_after_recall5 = 0.0;
+    double total_after_recall10 = 0.0;
+    double total_after_ap10 = 0.0;
     double total_time_ms = 0.0;
     double total_matching_time_ms = 0.0;
+    double total_verification_time_ms = 0.0;
     int query_count = 0;
     int queries_with_fewer_than_C = 0;
 
@@ -507,6 +514,7 @@ int main(int argc, char* argv[]) try {
         struct CandidateMatches {
             std::size_t database_index;
             std::vector<image_search::PointMatch> matches;
+            image_search::RansacResult verification{};
         };
 
         const auto matching_start = std::chrono::steady_clock::now();
@@ -520,6 +528,39 @@ int main(int argc, char* argv[]) try {
         const double matching_time_ms = std::chrono::duration<double, std::milli>(matching_end - matching_start).count();
         total_matching_time_ms += matching_time_ms;
 
+        // Estimate a homography for each candidate.
+        // RANSAC returns failure  when fewer than four matches are available.
+        for (auto& candidate : matched_candidates) {
+            candidate.verification = image_search::run_ransac(candidate.matches, tau, T_max, p, adaptive == 1, static_cast<unsigned int>(seed));
+        }
+
+        std::vector<image_search::CandidateResult> reranked_candidates;
+        reranked_candidates.reserve(matched_candidates.size());
+
+        for (std::size_t rank = 0; rank < matched_candidates.size(); ++rank) {
+            const auto& candidate = matched_candidates[rank];
+            const auto& verification = candidate.verification;
+
+            reranked_candidates.push_back({static_cast<int>(candidate.database_index), static_cast<int>(rank), static_cast<int>(candidate.matches.size()), verification.success ? verification.inliers_count : 0, verification.success ? verification.median_error : std::numeric_limits<double>::infinity(), verification.success});
+        }
+
+        // Sort by inliers, then median error, then original retrieval rank.
+        image_search::sort_candidates(reranked_candidates);
+
+        // Include matching, RANSAC and reranking, excluding feature loading,
+        // metric computation and output. matching_start begins verification.
+        const auto verification_end = std::chrono::steady_clock::now();
+        const double verification_time_ms = std::chrono::duration<double, std::milli>(verification_end - matching_start).count();
+        total_verification_time_ms += verification_time_ms;
+
+        // Evaluation needs database indices, not positions in the Top-C list.
+        // Preserve the original ranked_indices for the Before metrics.
+        std::vector<std::size_t> after_ranked_indices;
+        after_ranked_indices.reserve(reranked_candidates.size());
+        for (const auto& candidate : reranked_candidates) {
+            after_ranked_indices.push_back(static_cast<std::size_t>(candidate.image_id));
+        }
+        
         // Count queries that returned fewer than C results
         if (ranked_indices.size() < static_cast<std::size_t>(C)) {
             ++queries_with_fewer_than_C;
@@ -534,9 +575,18 @@ int main(int argc, char* argv[]) try {
         // for AP@10, we need to compute precision at each relevant retrieved item and average them
         double ap10 = image_search::precision_at_k(ranked_indices, relevant_indices, 10);
 
+        // The same five relevant images are used before and after reranking.
+        // Short lists still use all five relevant images as the denominator.
+        const double after_r5 = image_search::recall_at_k(after_ranked_indices, relevant_indices, 5);
+        const double after_r10 = image_search::recall_at_k(after_ranked_indices, relevant_indices, 10);
+        const double after_ap10 = image_search::precision_at_k(after_ranked_indices, relevant_indices, 10);
+
         total_recall5 += r5;
         total_recall10 += r10;
         total_ap10 += ap10;
+        total_after_recall5 += after_r5;
+        total_after_recall10 += after_r10;
+        total_after_ap10 += after_ap10;
         query_count++;
 
         // prepare the IDs for the output
@@ -555,34 +605,84 @@ int main(int argc, char* argv[]) try {
             }
         }
 
-        // Diagnostics are outside timing. These counts are accepted matches,
-        // not geometric inliers; RANSAC will classify them in the next stage.
+        // Report matching and geometric verification results.
         for (std::size_t rank = 0; rank < matched_candidates.size(); ++rank) {
             const auto& candidate = matched_candidates[rank];
-            std::cout << "  Candidate: " << ranked_ids[rank] << " | Matches: " << candidate.matches.size() << '\n';
+            const auto& verification = candidate.verification;
+            std::cout << " Candidate " << ranked_ids[rank] << " | Matches: " << candidate.matches.size() << " | Inliers: " << (verification.success ? verification.inliers_count : 0) << " | Median Error: ";
+            
+            if (verification.success) {
+                std::cout << verification.median_error;
+            } else {
+                std::cout << "N/A";
+            }
+            std::cout << "\n";
         }
         std::cout << "  Matching time: " << matching_time_ms << " ms\n";
 
-        // write the output for this query to the file
-        image_search::print_output(out_file, query_sequence->name, ranked_ids, r5, r10, ap10);
+        std::cout << "  Top-10 after geometric reranking:\n";
+
+        const std::size_t limit = std::min(reranked_candidates.size(), std::size_t{10});
+
+        for (std::size_t rank = 0; rank < limit; ++rank) {
+            const auto& candidate = reranked_candidates[rank];
+            
+            // ranked_ids remains in the original retrieval order.
+            const auto& image_id = ranked_ids.at(static_cast<std::size_t>(candidate.initial_rank));
+            
+            std::cout << "   After-Rank-" << (rank + 1) << ": " << image_id << " | Inliers: " << candidate.ransac_inliers << '\n';
+        }
+        
+        image_search::print_retrieval_metrics(std::cout, "Before", r5, r10, ap10);
+        image_search::print_retrieval_metrics(std::cout, "After", after_r5, after_r10, after_ap10);
+
+        // Record both rankings so the reported metrics can be checked.
+        out_file << "Query: " << query_sequence->name << '\n' << "Candidates: " << ranked_indices.size() << '\n';
+        for (std::size_t rank = 0; rank < std::min(ranked_ids.size(), std::size_t{10}); ++rank) {
+            out_file << "Before-Rank-" << rank + 1 << ": " << ranked_ids[rank] << '\n';
+        }
+        for (std::size_t rank = 0; rank < limit; ++rank) {
+            const auto& candidate = reranked_candidates[rank];
+            out_file << "After-Rank-" << rank + 1 << ": " << ranked_ids.at(static_cast<std::size_t>(candidate.initial_rank)) << '\n';
+            out_file << "After-Inliers-" << rank + 1 << ": " << (candidate.is_valid ? candidate.ransac_inliers : 0) << '\n';
+            out_file << "After-MedianError-" << rank + 1 << ": ";
+            if (candidate.is_valid) {
+                out_file << candidate.median_error;
+            } else {
+                out_file << "NA";
+            }
+            out_file << '\n';
+        }
+        image_search::print_retrieval_metrics(out_file, "Before", r5, r10, ap10);
+        image_search::print_retrieval_metrics(out_file, "After", after_r5, after_r10, after_ap10);
     }
 
     // compute mean metrics
     double mean_recall5 = total_recall5 / query_count;
     double mean_recall10 = total_recall10 / query_count;
     double map10 = total_ap10 / query_count;
+    const double mean_after_recall5 = total_after_recall5 / query_count;
+    const double mean_after_recall10 = total_after_recall10 / query_count;
+    const double after_map10 = total_after_ap10 / query_count;
     double avg_time = total_time_ms / query_count;
+    const double avg_verification_time = total_verification_time_ms / query_count;
+    const double avg_total_time = avg_time + avg_verification_time;
 
-    image_search::write_summary(out_file, mean_recall5, mean_recall10, map10, avg_time);
+    image_search::write_retrieval_summary(out_file, "Before", mean_recall5, mean_recall10, map10);
+    image_search::write_retrieval_summary(out_file, "After", mean_after_recall5, mean_after_recall10, after_map10);
+    out_file << "AverageCandidateTimeMs: " << avg_time << '\n';
+    out_file << "AverageVerificationTimeMs: " << avg_verification_time << '\n';
+    out_file << "AverageTotalTimeMs: " << avg_total_time << '\n';
     out_file.close();
 
     std::cout << "\n========================================\n";
     std::cout << "Evaluation Complete!\n";
     std::cout << "Results saved to: " << o << "\n";
-    std::cout << "Mean Recall@5: " << mean_recall5 << "\n";
-    std::cout << "Mean Recall@10: " << mean_recall10 << "\n";
-    std::cout << "mAP@10: " << map10 << "\n";
-    std::cout << "Average query time: " << avg_time << " ms\n";
+    image_search::write_retrieval_summary(std::cout, "Before", mean_recall5, mean_recall10, map10);
+    image_search::write_retrieval_summary(std::cout, "After", mean_after_recall5, mean_after_recall10, after_map10);
+    std::cout << "Average candidate time: " << avg_time << " ms\n";
+    std::cout << "Average verification time: " << avg_verification_time << " ms\n";
+    std::cout << "Average total time: " << avg_total_time << " ms\n";
     std::cout << "Average matching time: " << total_matching_time_ms / query_count << " ms\n";
     std::cout << "SIFT cache hits: " << feature_store.cache_hits() << '\n';
     std::cout << "SIFT extractions: " << feature_store.extractions() << '\n';
