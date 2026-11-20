@@ -644,6 +644,14 @@ int main(int argc, char* argv[]) try {
         for (std::size_t rank = 0; rank < limit; ++rank) {
             const auto& candidate = reranked_candidates[rank];
             out_file << "After-Rank-" << rank + 1 << ": " << ranked_ids.at(static_cast<std::size_t>(candidate.initial_rank)) << '\n';
+            out_file << "After-Inliers-" << rank + 1 << ": " << (candidate.is_valid ? candidate.ransac_inliers : 0) << '\n';
+            out_file << "After-MedianError-" << rank + 1 << ": ";
+            if (candidate.is_valid) {
+                out_file << candidate.median_error;
+            } else {
+                out_file << "NA";
+            }
+            out_file << '\n';
         }
         image_search::print_retrieval_metrics(out_file, "Before", r5, r10, ap10);
         image_search::print_retrieval_metrics(out_file, "After", after_r5, after_r10, after_ap10);
