@@ -16,6 +16,7 @@ src/distance.cpp \
 src/ranking.cpp \
 src/sift_extract.cpp \
 src/sift_feature_cache.cpp \
+src/sift_feature_store.cpp \
 src/sift_matching.cpp \
 src/homography.cpp \
 src/ransac.cpp \

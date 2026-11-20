@@ -3,6 +3,7 @@
 #include "image_search/dataset.hpp"
 
 #include <opencv2/core.hpp>
+#include <functional>
 
 namespace image_search {
 
@@ -16,5 +17,10 @@ cv::Mat sample_descriptors(const cv::Mat& descriptors,
 cv::Mat collect_descriptors(const Dataset& dataset,
                             int S,
                             unsigned int seed);
+
+// Reuse the same sampling logic with an image-to-descriptor loader, such
+// as a SIFT feature cache. Sampling still uses seed + image_index.
+cv::Mat collect_descriptors(const Dataset& dataset, int S, unsigned int seed,
+    const std::function<cv::Mat(const std::filesystem::path&)>& load_descriptors);
 
 } // namespace image_search

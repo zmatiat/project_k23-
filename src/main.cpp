@@ -14,6 +14,7 @@
 #include "image_search/dataset.hpp"
 #include "image_search/sift_extract.hpp"
 #include "image_search/sift_matching.hpp"
+#include "image_search/sift_feature_store.hpp"
 #include "image_search/descriptor_pool.hpp"
 #include "image_search/kmeans.hpp"
 #include "image_search/representation.hpp"
@@ -23,7 +24,7 @@
 #include "image_search/ivfflat.hpp"
 #include "image_search/ivfpq.hpp"
 
-int main(int argc, char* argv[]) {
+int main(int argc, char* argv[]) try {
     int D = 0;
     int S = 0;
     int vocab = 0;
@@ -52,6 +53,7 @@ int main(int argc, char* argv[]) {
     std::string mir;
     std::string o;
     std::string split;
+    std::string cache_directory;
 
     for (int i = 1; i < argc; ++i) {
         std::string arg = argv[i];
@@ -106,6 +108,13 @@ int main(int argc, char* argv[]) {
             method_counter++;
         }else if (arg == "-nbits" && i + 1 < argc) {
             nbits = std::stoi(argv[++i]);
+        }else if (arg == "-cache") {
+            if (i + 1 >= argc || std::string(argv[i + 1]).empty() ||
+                std::string(argv[i + 1]).starts_with("-")) {
+                std::cerr << "Error: -cache requires a directory path.\n";
+                return 1;
+            }
+            cache_directory = argv[++i];
         }else if (arg == "-C" || arg == "-rho" || arg == "-tau" || arg == "-T" || arg == "-p" || arg == "-adaptive") {
             if (i + 1 >= argc) {
                 std::cerr << "Error: Missing value for " << arg << ".\n";
@@ -191,6 +200,12 @@ int main(int argc, char* argv[]) {
 
     // Load HPatches dataset
     image_search::Dataset dataset(hp, split);
+    image_search::SiftFeatureStore feature_store(cache_directory);
+    const auto hpatches_id = [&hp](const std::filesystem::path& path) {
+        auto relative = std::filesystem::relative(path, hp);
+        relative.replace_extension();
+        return "hpatches/" + relative.generic_string();
+    };
 
     // Get training sequences
     auto training_sequences = dataset.with_type(image_search::DatasetType::Train);
@@ -209,7 +224,10 @@ int main(int argc, char* argv[]) {
 
     //Collect SIFT descriptors from training images
     std::cout << "Collecting training descriptors...\n";
-    cv::Mat training_descriptors = image_search::collect_descriptors(dataset, S, seed);
+    cv::Mat training_descriptors = image_search::collect_descriptors(
+        dataset, S, seed, [&](const std::filesystem::path& path) {
+            return feature_store.get(path, hpatches_id(path)).features.descriptors;
+        });
 
     std::cout << "Total training descriptors: " << training_descriptors.rows << '\n';
     std::cout << "Descriptor dimensions: " << training_descriptors.cols << '\n';
@@ -255,8 +273,8 @@ int main(int argc, char* argv[]) {
         }
 
         for (size_t i = 1; i < query_sequence->images.size(); ++i) {
-            cv::Mat image = image_search::load_image(query_sequence->images[i]);
-            auto features = image_search::extract_sift_features(image);
+            auto features = feature_store.get(query_sequence->images[i],
+                hpatches_id(query_sequence->images[i])).features;
             auto image_vector = image_search::compute_bovw_from_descriptors(
                 features.descriptors, centers);
             database_vectors.push_back(std::move(image_vector));
@@ -284,8 +302,8 @@ int main(int argc, char* argv[]) {
         for (const auto& image_path : mir_paths) {
             if (mir_count >= D) break;
 
-            cv::Mat image = image_search::load_image(image_path);
-            auto features = image_search::extract_sift_features(image);
+            auto features = feature_store.get(image_path,
+                "mirflickr/" + image_path.filename().generic_string()).features;
 
             // Skip images without SIFT descriptors
             if (features.descriptors.empty()) {
@@ -436,10 +454,11 @@ int main(int argc, char* argv[]) {
     // for every query sequence in the evaluation set
     for (const auto* query_sequence : evaluation_sequences) {
         
-        // Extract once, outside retrieval/verification timing. The same
+        // Load or extract once, outside retrieval/verification timing. The same
         // query_features will also be used to match the retrieved candidates.
-        cv::Mat query_image = image_search::load_image(query_sequence->images[0]);
-        auto query_features = image_search::extract_sift_features(query_image);
+        auto query_entry = feature_store.get(query_sequence->images[0],
+            hpatches_id(query_sequence->images[0]));
+        const auto& query_features = query_entry.features;
         auto query_vector = image_search::compute_bovw_from_descriptors(
             query_features.descriptors, centers);
 
@@ -565,6 +584,8 @@ int main(int argc, char* argv[]) {
     std::cout << "mAP@10: " << map10 << "\n";
     std::cout << "Average query time: " << avg_time << " ms\n";
     std::cout << "Average matching time: " << total_matching_time_ms / query_count << " ms\n";
+    std::cout << "SIFT cache hits: " << feature_store.cache_hits() << '\n';
+    std::cout << "SIFT extractions: " << feature_store.extractions() << '\n';
     std::cout << "Queries with fewer than " << C << " candidates: " << queries_with_fewer_than_C << " / " << query_count << '\n';
     std::cout << "========================================\n";
 
@@ -595,4 +616,7 @@ int main(int argc, char* argv[]) {
     std::cout << "nprobe: " << nprobe << '\n';
     std::cout << "nbits: " << nbits << '\n';
     return 0;
+} catch (const std::exception& error) {
+    std::cerr << "Error: " << error.what() << '\n';
+    return 1;
 }
