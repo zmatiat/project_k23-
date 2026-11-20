@@ -9,6 +9,7 @@
 #include <utility>
 #include <cmath>
 #include <stdexcept>
+#include <limits>
 #include "image_search/evaluation.hpp"
 #include "image_search/output.hpp"
 #include "image_search/dataset.hpp"
@@ -24,6 +25,7 @@
 #include "image_search/ivfflat.hpp"
 #include "image_search/ivfpq.hpp"
 #include "image_search/ransac.hpp"
+#include "image_search/reranking.hpp"
 
 int main(int argc, char* argv[]) try {
     int D = 0;
@@ -528,6 +530,19 @@ int main(int argc, char* argv[]) try {
             candidate.verification = image_search::run_ransac(candidate.matches, tau, T_max, p, adaptive == 1, static_cast<unsigned int>(seed));
         }
 
+        std::vector<image_search::CandidateResult> reranked_candidates;
+        reranked_candidates.reserve(matched_candidates.size());
+
+        for (std::size_t rank = 0; rank < matched_candidates.size(); ++rank) {
+            const auto& candidate = matched_candidates[rank];
+            const auto& verification = candidate.verification;
+
+            reranked_candidates.push_back({static_cast<int>(candidate.database_index), static_cast<int>(rank), static_cast<int>(candidate.matches.size()), verification.success ? verification.inliers_count : 0, verification.success ? verification.median_error : std::numeric_limits<double>::infinity(), verification.success});
+        }
+
+        // Sort by inliers, then media error, then original retrieval rank.
+        image_search::sort_candidates(reranked_candidates);
+        
         // Count queries that returned fewer than C results
         if (ranked_indices.size() < static_cast<std::size_t>(C)) {
             ++queries_with_fewer_than_C;
@@ -578,6 +593,19 @@ int main(int argc, char* argv[]) try {
         }
         std::cout << "  Matching time: " << matching_time_ms << " ms\n";
 
+        std::cout << "  Top-10 after geometric reranking:\n";
+
+        const std::size_t limit = std::min(reranked_candidates.size(), std::size_t{10});
+
+        for (std::size_t rank = 0; rank < limit; ++rank) {
+            const auto& candidate = reranked_candidates[rank];
+            
+            // ranked_ids remains in the original retrieval order.
+            const auto& image_id = ranked_ids.at(static_cast<std::size_t>(candidate.initial_rank));
+            
+            std::cout << "   After-Rank-" << (rank + 1) << ": " << image_id << " | Inliers: " << candidate.ransac_inliers << '\n';
+        }
+        
         // write the output for this query to the file
         image_search::print_output(out_file, query_sequence->name, ranked_ids, r5, r10, ap10);
     }
