@@ -31,6 +31,8 @@ add_executable(verify
     src/hypercube.cpp
     src/ivfflat.cpp
     src/ivfpq.cpp
+    src/reranking.cpp
+    src/homography_evaluation.cpp
     
     #Here i will add more cpp files after creating them 
 )
@@ -255,3 +257,15 @@ add_executable(test_sift_feature_cache
 )
 target_include_directories(test_sift_feature_cache PRIVATE include)
 target_link_libraries(test_sift_feature_cache PRIVATE ${OpenCV_LIBS})
+add_executable(test_reranking
+    tests/test_reranking.cpp
+    src/reranking.cpp
+)
+target_include_directories(test_reranking PRIVATE include)
+
+add_executable(test_homography_evaluation
+    tests/test_homography_evaluation.cpp
+    src/homography_evaluation.cpp
+)
+target_include_directories(test_homography_evaluation PRIVATE include)
+target_link_libraries(test_homography_evaluation PRIVATE ${OpenCV_LIBS})
