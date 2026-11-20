@@ -23,6 +23,7 @@
 #include "image_search/hypercube.hpp"
 #include "image_search/ivfflat.hpp"
 #include "image_search/ivfpq.hpp"
+#include "image_search/ransac.hpp"
 
 int main(int argc, char* argv[]) try {
     int D = 0;
@@ -507,6 +508,7 @@ int main(int argc, char* argv[]) try {
         struct CandidateMatches {
             std::size_t database_index;
             std::vector<image_search::PointMatch> matches;
+            image_search::RansacResult verification{};
         };
 
         const auto matching_start = std::chrono::steady_clock::now();
@@ -519,6 +521,12 @@ int main(int argc, char* argv[]) try {
         const auto matching_end = std::chrono::steady_clock::now();
         const double matching_time_ms = std::chrono::duration<double, std::milli>(matching_end - matching_start).count();
         total_matching_time_ms += matching_time_ms;
+
+        // Estimate a homography for each candidate.
+        // RANSAC returns failure  when fewer than four matches are available.
+        for (auto& candidate : matched_candidates) {
+            candidate.verification = image_search::run_ransac(candidate.matches, tau, T_max, p, adaptive == 1, static_cast<unsigned int>(seed));
+        }
 
         // Count queries that returned fewer than C results
         if (ranked_indices.size() < static_cast<std::size_t>(C)) {
@@ -555,11 +563,18 @@ int main(int argc, char* argv[]) try {
             }
         }
 
-        // Diagnostics are outside timing. These counts are accepted matches,
-        // not geometric inliers; RANSAC will classify them in the next stage.
+        // Report matching and geometric verification results.
         for (std::size_t rank = 0; rank < matched_candidates.size(); ++rank) {
             const auto& candidate = matched_candidates[rank];
-            std::cout << "  Candidate: " << ranked_ids[rank] << " | Matches: " << candidate.matches.size() << '\n';
+            const auto& verification = candidate.verification;
+            std::cout << " Candidate " << ranked_ids[rank] << " | Matches: " << candidate.matches.size() << " | Inliers: " << (verification.success ? verification.inliers_count : 0) << " | Median Error: ";
+            
+            if (verification.success) {
+                std::cout << verification.median_error;
+            } else {
+                std::cout << "N/A";
+            }
+            std::cout << "\n";
         }
         std::cout << "  Matching time: " << matching_time_ms << " ms\n";
 
