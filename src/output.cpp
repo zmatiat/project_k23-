@@ -31,4 +31,16 @@ void write_retrieval_summary(std::ostream& out, const std::string& stage, double
         << "Mean" << stage << "MAP@10: " << map10 << '\n';
 }
 
+void write_homography_summary(std::ostream& out, std::size_t relevant_pairs,
+                             double valid_rate, double accurate_rate_5px,
+                             std::optional<double> mean_corner_error) {
+    out << "HomographyPairs: " << relevant_pairs << '\n'
+        << "ValidHomographyRate: " << valid_rate << '\n'
+        << "AccurateHomographyRate5px: " << accurate_rate_5px << '\n'
+        << "MeanCornerErrorPx: ";
+    if (mean_corner_error) out << *mean_corner_error;
+    else out << "NA";
+    out << '\n';
+}
+
 }

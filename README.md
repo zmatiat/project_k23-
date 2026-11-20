@@ -12,8 +12,8 @@
 Στο branch της 2ης εργασίας το εκτελέσιμο ονομάζεται `verify`. Προς το παρόν
 εκτελεί ανάκτηση Top-C, SIFT matching με Lowe ratio test και RANSAC με DLT,
 επανακατατάσσει τους υποψηφίους και μετρά την ποιότητα ανάκτησης πριν/μετά.
-Η αξιολόγηση ομογραφίας και η συνολική χρονομέτρηση verification παραμένουν
-προς σύνδεση.
+Υπολογίζει επίσης μετρικές ομογραφίας για τα σχετικά HPatches ζεύγη και
+μετρά χωριστά την ανάκτηση, το verification και τον συνολικό χρόνο.
 
 ## Δομή του project
 ```text
@@ -205,9 +205,27 @@ make -j2
 
 Στο τέλος γράφονται `MeanBeforeRecall@5`, `MeanBeforeRecall@10`,
 `MeanBeforeMAP@10` και τα αντίστοιχα `MeanAfter*`, μαζί με
-`AverageCandidateTimeMs`. Ο χρόνος αφορά μόνο την αναζήτηση μετά
-τη δημιουργία του query vector και δεν περιλαμβάνει φόρτωση εικόνων,
-εξαγωγή SIFT, δημιουργία διανυσμάτων ή κατασκευή ευρετηρίου.
+`AverageCandidateTimeMs`, `AverageVerificationTimeMs` και `AverageTotalTimeMs`.
+Το verification περιλαμβάνει matching, RANSAC και reranking. Δεν περιλαμβάνει
+φόρτωση εικόνων/χαρακτηριστικών, κατασκευή BoVW/ευρετηρίων ή αξιολόγηση.
+
+Η αξιολόγηση ομογραφίας γίνεται μετά την εκτίμηση και κατάταξη, μόνο για
+σχετικά ζεύγη μέσα στο αρχικό Top-C (και όταν δεν μπήκαν στο τελικό Top-10).
+Το ground truth `H_1_j` δεν χρησιμοποιείται από matching, RANSAC ή reranking.
+Για έγκυρη εκτίμηση απαιτούνται τουλάχιστον τέσσερις τελικοί inliers,
+πεπερασμένη και αριθμητικά αντιστρέψιμη H και πεπερασμένες προβολές γωνιών.
+
+Η σύνοψη στο αρχείο και στο terminal περιλαμβάνει:
+
+- `HomographyPairs`: όλα τα σχετικά ζεύγη, `5 × queries` (115 στο πλήρες split).
+- `ValidHomographyRate`: έγκυρες εκτιμήσεις / όλα τα σχετικά ζεύγη.
+- `AccurateHomographyRate5px`: έγκυρες εκτιμήσεις με corner error **< 5px** / όλα τα ζεύγη.
+- `MeanCornerErrorPx`: μέσο corner error μόνο των έγκυρων εκτιμήσεων, ή `NA`.
+
+Τα rates είναι κλάσματα στο [0, 1]. Ζεύγη εκτός Top-C και αποτυχίες μετρούν
+ως αποτυχίες στα rates και δεν προσθέτουν μηδέν στον μέσο corner error.
+Αν λείπει ή είναι μη έγκυρο ένα απαιτούμενο ground-truth αρχείο,
+το πρόγραμμα τερματίζει με σαφές μήνυμα σφάλματος δεδομένων.
 
 ## Αποθήκευση SIFT χαρακτηριστικών
 
@@ -293,6 +311,18 @@ cmake --build build --target test_sift_feature_cache -j2
 ```bash
 cmake --build build --target test_sift_feature_store -j2
 ./build/test_sift_feature_store
+```
+
+Η αξιολόγηση ομογραφίας έχει unit tests και ένα προαιρετικό integration test
+με μικρά προσωρινά fixtures από HPatches. Καλύπτει παρονομαστή 115,
+αποτυχίες/`NA`, σχετικά ζεύγη εκτός Top-10, σύντομες λίστες υποψηφίων,
+απουσία ground truth και ανεξαρτησία της κατάταξης από το ground truth:
+
+```bash
+cmake --build build --target test_homography_metrics_integration test_homography_evaluation test_output -j2
+./build/test_homography_evaluation
+./build/test_output
+./build/test_homography_metrics_integration --hp /path/to/hpatches
 ```
 
 Τα υπόλοιπα test executables δημιουργούνται επίσης στον φάκελο `build/`

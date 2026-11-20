@@ -278,4 +278,10 @@ add_executable(test_homography_evaluation
     src/homography_evaluation.cpp
 )
 target_include_directories(test_homography_evaluation PRIVATE include)
-target_link_libraries(test_homography_evaluation PRIVATE ${OpenCV_LIBS})
+target_link_libraries(test_homography_evaluation PRIVATE ${OpenCV_LIBS} Eigen3::Eigen)
+
+# Linux integration test: launches verify against temporary HPatches fixtures.
+add_executable(test_homography_metrics_integration
+    tests/test_homography_metrics_integration.cpp
+)
+add_dependencies(test_homography_metrics_integration verify)

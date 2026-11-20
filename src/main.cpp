@@ -26,6 +26,7 @@
 #include "image_search/ivfpq.hpp"
 #include "image_search/ransac.hpp"
 #include "image_search/reranking.hpp"
+#include "image_search/homography_evaluation.hpp"
 
 int main(int argc, char* argv[]) try {
     int D = 0;
@@ -457,6 +458,7 @@ int main(int argc, char* argv[]) try {
     double total_verification_time_ms = 0.0;
     int query_count = 0;
     int queries_with_fewer_than_C = 0;
+    image_search::HomographyMetrics homography_metrics;
 
     // for every query sequence in the evaluation set
     for (const auto* query_sequence : evaluation_sequences) {
@@ -552,6 +554,31 @@ int main(int argc, char* argv[]) try {
         const auto verification_end = std::chrono::steady_clock::now();
         const double verification_time_ms = std::chrono::duration<double, std::milli>(verification_end - matching_start).count();
         total_verification_time_ms += verification_time_ms;
+
+        // Ground truth is used only after estimation/ranking, outside timed
+        // verification. Evaluate all retrieved relevant pairs, not only Top-10.
+        // Unretrieved and failed pairs still count in both rate denominators.
+        for (std::size_t i = 1; i < query_sequence->images.size(); ++i) {
+            const auto candidate = std::find_if(
+                matched_candidates.begin(), matched_candidates.end(),
+                [&](const auto& item) {
+                    return database_paths.at(item.database_index) == query_sequence->images[i];
+                });
+            if (candidate == matched_candidates.end() || !candidate->verification.success) {
+                homography_metrics.add_pair(std::nullopt);
+                continue;
+            }
+            const auto gt_path = query_sequence->images[0].parent_path() /
+                ("H_1_" + query_sequence->images[i].stem().string());
+            const auto gt_filename = gt_path.string();
+            const auto ground_truth = image_search::read_ground_truth_homography(gt_filename.c_str());
+            if (!ground_truth) {
+                throw std::runtime_error("Missing or invalid HPatches ground truth: " + gt_filename);
+            }
+            homography_metrics.add_pair(image_search::evaluate_homography(
+                candidate->verification.H, candidate->verification.inliers_count,
+                *ground_truth, query_entry.image_size));
+        }
 
         // Evaluation needs database indices, not positions in the Top-C list.
         // Preserve the original ranked_indices for the Before metrics.
@@ -673,6 +700,9 @@ int main(int argc, char* argv[]) try {
     out_file << "AverageCandidateTimeMs: " << avg_time << '\n';
     out_file << "AverageVerificationTimeMs: " << avg_verification_time << '\n';
     out_file << "AverageTotalTimeMs: " << avg_total_time << '\n';
+    image_search::write_homography_summary(out_file, homography_metrics.relevant_pairs(),
+        homography_metrics.valid_rate(), homography_metrics.accurate_rate_5px(),
+        homography_metrics.mean_corner_error());
     out_file.close();
 
     std::cout << "\n========================================\n";
@@ -684,6 +714,9 @@ int main(int argc, char* argv[]) try {
     std::cout << "Average verification time: " << avg_verification_time << " ms\n";
     std::cout << "Average total time: " << avg_total_time << " ms\n";
     std::cout << "Average matching time: " << total_matching_time_ms / query_count << " ms\n";
+    image_search::write_homography_summary(std::cout, homography_metrics.relevant_pairs(),
+        homography_metrics.valid_rate(), homography_metrics.accurate_rate_5px(),
+        homography_metrics.mean_corner_error());
     std::cout << "SIFT cache hits: " << feature_store.cache_hits() << '\n';
     std::cout << "SIFT extractions: " << feature_store.extractions() << '\n';
     std::cout << "Queries with fewer than " << C << " candidates: " << queries_with_fewer_than_C << " / " << query_count << '\n';
