@@ -145,6 +145,7 @@ matches ανά υποψήφια εικόνα και ο χωριστός χρόν
 | `-set <validation\test> | Σύνολο queries.                                          |
 | `-o <file>`             | Αρχείο εξόδου.                                           |
 | `-seed <int>`           | Seed για τις τυχαίες διαδικασίες.                        |
+| `-cache <directory>`    | Προαιρετικός φάκελος αποθήκευσης και επαναχρησιμοποίησης SIFT. |
 
 ### Επιλογή μεθόδου
 Χρησιμοποιείται ακριβώς μία από τις ακόλουθες σημαίες:
@@ -234,9 +235,33 @@ auto restored = image_search::load_sift_features("cache/v_bird_1.yml.gz");
 Χρησιμοποιήστε διακριτά IDs για τις δύο συλλογές, π.χ.
 `hpatches/v_bird/1` και `mirflickr/im123.jpg`.
 
-Η σύνδεση της cache με τη `main()` και η αυτόματη επιλογή
-εξαγωγής ή φόρτωσης παραμένουν επόμενο βήμα. Η τρέχουσα εκτέλεση του
-`verify` εξακολουθεί να εξάγει SIFT. Όσα προϋπολογισμένα δεδομένα
+Η `main()` χρησιμοποιεί προαιρετικά την cache με `-cache <directory>`:
+
+```bash
+./build/verify -hp /path/to/hpatches -mir /path/to/mirflickr \
+  -split data/split.txt -vocab 256 -S 500 -D 1000 \
+  -set validation -exact -C 20 -seed 1 -cache data/sift_cache \
+  -o results_cached.txt
+```
+
+Στην πρώτη εκτέλεση δημιουργούνται οι φάκελοι και αποθηκεύονται τα πλήρη
+χαρακτηριστικά. Στις επόμενες φορτώνονται για training, database και query
+εικόνες. Το sampling των training descriptors εξακολουθεί να χρησιμοποιεί
+το ίδιο `S` και seed· η cache κρατά όλους τους descriptors πριν το sampling.
+Τα `SIFT cache hits` και `SIFT extractions` στο terminal δείχνουν τη χρήση.
+Χωρίς `-cache` γίνεται εξαγωγή όπως πριν.
+
+Το όνομα αρχείου περιλαμβάνει σταθερό fingerprint των bytes της εικόνας,
+των προεπιλεγμένων ρυθμίσεων SIFT και της έκδοσης OpenCV. Αλλαγή περιεχομένου
+ή έκδοσης δημιουργεί νέα εγγραφή. Η μεταφορά του dataset σε άλλη διαδρομή
+δεν ακυρώνει την cache. Διαβάζουμε τα bytes της εικόνας για το fingerprint,
+αλλά σε cache hit δεν αποκωδικοποιούμε την εικόνα ούτε εξάγουμε SIFT.
+Η φόρτωση ελέγχει και το αναμενόμενο image ID. Κατεστραμμένες εγγραφές
+τερματίζουν με μήνυμα σφάλματος αντί να χρησιμοποιούνται σιωπηρά.
+
+Η προετοιμασία/φόρτωση χαρακτηριστικών γίνεται εκτός χρονομέτρησης
+retrieval και matching. Το λεξιλόγιο, τα BoVW και τα ευρετήρια συνεχίζουν
+να κατασκευάζονται σε κάθε εκτέλεση. Όσα προϋπολογισμένα δεδομένα
 χρησιμοποιηθούν στην τελική λύση παραδίδονται μαζί με τον κώδικα δημιουργίας
 τους, σύμφωνα με τη διευκρίνιση του διδάσκοντα.
 
@@ -255,6 +280,13 @@ cmake --build build --target test_sift_matching test_homography -j2
 cmake --build build --target test_sift_feature_cache -j2
 ./build/test_sift_feature_cache
 ./build/test_sift_feature_cache /path/to/hpatches/v_bird/1.ppm
+```
+
+Έλεγχος cache miss/hit, αλλαγής εικόνας, μεταφοράς διαδρομής και σφαλμάτων:
+
+```bash
+cmake --build build --target test_sift_feature_store -j2
+./build/test_sift_feature_store
 ```
 
 Τα υπόλοιπα test executables δημιουργούνται επίσης στον φάκελο `build/`

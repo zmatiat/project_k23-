@@ -16,6 +16,7 @@ add_executable(verify
     src/dataset.cpp
     src/sift_extract.cpp
     src/sift_feature_cache.cpp
+    src/sift_feature_store.cpp
     src/sift_matching.cpp
     src/ransac.cpp  
     src/homography.cpp
@@ -257,6 +258,15 @@ add_executable(test_sift_feature_cache
 )
 target_include_directories(test_sift_feature_cache PRIVATE include)
 target_link_libraries(test_sift_feature_cache PRIVATE ${OpenCV_LIBS})
+
+add_executable(test_sift_feature_store
+    tests/test_sift_feature_store.cpp
+    src/sift_feature_store.cpp
+    src/sift_feature_cache.cpp
+    src/sift_extract.cpp
+)
+target_include_directories(test_sift_feature_store PRIVATE include)
+target_link_libraries(test_sift_feature_store PRIVATE ${OpenCV_LIBS})
 add_executable(test_reranking
     tests/test_reranking.cpp
     src/reranking.cpp

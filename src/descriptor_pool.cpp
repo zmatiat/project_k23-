@@ -33,6 +33,13 @@ cv::Mat sample_descriptors(const cv::Mat& descriptors, int S, unsigned int seed)
 }
 
 cv::Mat collect_descriptors(const Dataset& dataset, int S, unsigned int seed) {
+    return collect_descriptors(dataset, S, seed, [](const std::filesystem::path& path) {
+        return extract_sift(load_image(path));
+    });
+}
+
+cv::Mat collect_descriptors(const Dataset& dataset, int S, unsigned int seed,
+    const std::function<cv::Mat(const std::filesystem::path&)>& load_descriptors) {
     cv::Mat all_descriptors;
 
     auto train_seqs = dataset.with_type(DatasetType::Train); //get all training sequences 
@@ -40,8 +47,7 @@ cv::Mat collect_descriptors(const Dataset& dataset, int S, unsigned int seed) {
     int image_index = 0;
     for (const auto* seq : train_seqs) { 
         for (const auto& img_path : seq->images) { 
-            cv::Mat image = load_image(img_path);
-            cv::Mat descriptors = extract_sift(image);
+            cv::Mat descriptors = load_descriptors(img_path);
             if (descriptors.empty()) {
                 ++image_index;
                 continue; //skip if no descriptors were found for this image
