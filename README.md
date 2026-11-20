@@ -202,6 +202,44 @@ matches ανά υποψήφια εικόνα και ο χωριστός χρόν
 τη δημιουργία του query vector και δεν περιλαμβάνει φόρτωση εικόνων,
 εξαγωγή SIFT, δημιουργία διανυσμάτων ή κατασκευή ευρετηρίου.
 
+## Αποθήκευση SIFT χαρακτηριστικών
+
+Το `sift_feature_cache.hpp` παρέχει `save_sift_features()` και
+`load_sift_features()`. Κάθε αρχείο περιέχει έκδοση μορφής, αναγνωριστικό
+εικόνας, πλάτος/ύψος, όλα τα keypoints και τους αρχικούς descriptors
+`CV_32F` με 128 στήλες. Διατηρείται η αντιστοιχία keypoint `i` με γραμμή
+descriptor `i`, μαζί με size, angle, response, octave και class ID.
+Η κατάληξη `.yml.gz` ενεργοποιεί συμπίεση και η κωδικοποίηση Base64
+διατηρεί ακριβώς τις τιμές του πίνακα descriptors.
+
+Παράδειγμα χρήσης από C++:
+
+```cpp
+#include "image_search/sift_feature_cache.hpp"
+
+auto image = image_search::load_image(image_path);
+image_search::CachedSiftFeatures entry{
+    "hpatches/v_bird/1", image.size(),
+    image_search::extract_sift_features(image)
+};
+// Ο φάκελος cache πρέπει να υπάρχει πριν από την αποθήκευση.
+image_search::save_sift_features("cache/v_bird_1.yml.gz", entry);
+auto restored = image_search::load_sift_features("cache/v_bird_1.yml.gz");
+// restored.features: χαρακτηριστικά για BoVW ή matching.
+// restored.image_size: διαστάσεις για την αξιολόγηση ομογραφίας.
+```
+
+Κενά χαρακτηριστικά είναι έγκυρα για εικόνες χωρίς SIFT. Μη έγκυρα δεδομένα,
+αποτυχία ανάγνωσης/εγγραφής και ασύμβατη μορφή προκαλούν `std::runtime_error`.
+Χρησιμοποιήστε διακριτά IDs για τις δύο συλλογές, π.χ.
+`hpatches/v_bird/1` και `mirflickr/im123.jpg`.
+
+Η σύνδεση της cache με τη `main()` και η αυτόματη επιλογή
+εξαγωγής ή φόρτωσης παραμένουν επόμενο βήμα. Η τρέχουσα εκτέλεση του
+`verify` εξακολουθεί να εξάγει SIFT. Όσα προϋπολογισμένα δεδομένα
+χρησιμοποιηθούν στην τελική λύση παραδίδονται μαζί με τον κώδικα δημιουργίας
+τους, σύμφωνα με τη διευκρίνιση του διδάσκοντα.
+
 ## Tests
 Μεταγλώττισε χωριστά τα επιθυμητά test targets, π.χ.:
 
@@ -209,6 +247,14 @@ matches ανά υποψήφια εικόνα και ο χωριστός χρόν
 cmake --build build --target test_sift_matching test_homography -j2
 ./build/test_sift_matching
 ./build/test_homography
+```
+
+Έλεγχος αποθήκευσης/φόρτωσης SIFT, με προαιρετική πραγματική εικόνα:
+
+```bash
+cmake --build build --target test_sift_feature_cache -j2
+./build/test_sift_feature_cache
+./build/test_sift_feature_cache /path/to/hpatches/v_bird/1.ppm
 ```
 
 Τα υπόλοιπα test executables δημιουργούνται επίσης στον φάκελο `build/`
