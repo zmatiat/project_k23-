@@ -40,7 +40,7 @@ int main() {
     for (int i = 0; i < num_outliers; ++i) {
         cv::Point2d p1(dist(rng), dist(rng));
         cv::Point2d p2(dist(rng), dist(rng)); // random point not related to p1
-        matches.push_back({p1, p2});`
+        matches.push_back({p1, p2});
     }
 
     // run RANSAC

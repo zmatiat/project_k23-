@@ -7,6 +7,18 @@
 namespace image_search {
 
 namespace {
+double compute_median(std::vector<double> errors) {
+    if (errors.empty()) {
+        return std::numeric_limits<double>::max();
+    }
+    std::sort(errors.begin(), errors.end());
+    const std::size_t middle = errors.size() / 2;
+    if (errors.size() % 2 == 0) {
+        return (errors[middle - 1] + errors[middle]) / 2.0;
+    }
+    return errors[middle];
+}
+
 double compute_reprojection_error(const cv::Matx33d& H, const cv::Point2d& src, const cv::Point2d& dst) {
     // Extract coordinates
     double x = src.x, y = src.y;
@@ -16,12 +28,27 @@ double compute_reprojection_error(const cv::Matx33d& H, const cv::Point2d& src, 
     double v = H(1,0)*x + H(1,1)*y + H(1,2);
     double w = H(2,0)*x + H(2,1)*y + H(2,2);
 
-    // checking denominator
-    if (std::abs(w) < 1e-10) return std::numeric_limits<double>::max();
+    if (!std::isfinite(u) || !std::isfinite(v) || !std::isfinite(w)) {
+        return std::numeric_limits<double>::max();
+    }
+
+    // Relative denominator check is invariant to scaling of H.
+    constexpr double eps = 1e-12;
+    const double point_norm = std::hypot(std::hypot(x, y), 1.0);
+    double h30 = H(2, 0);
+    double h31 = H(2, 1);
+    double h32 = H(2, 2);
+    const double row_norm = std::hypot(std::hypot(h30, h31), h32);
+    if (std::abs(w) <= eps * row_norm * point_norm) {
+        return std::numeric_limits<double>::max();
+    }
 
     
     double u_proj = u / w;
     double v_proj = v / w;
+    if (!std::isfinite(u_proj) || !std::isfinite(v_proj)) {
+        return std::numeric_limits<double>::max();
+    }
 
     // euclidean distance 
     return std::hypot(u_proj - dst.x, v_proj - dst.y);
@@ -33,6 +60,12 @@ RansacResult run_ransac(
     double tau, int max_iterations, double confidence, bool adaptive, unsigned int seed) {
     
     RansacResult result;
+    if (!std::isfinite(tau) || tau <= 0.0 ||
+        max_iterations <= 0 ||
+        !std::isfinite(confidence) ||
+        confidence <= 0.0 || confidence >= 1.0) {
+        return result;
+    }
     const int M = all_matches.size();
     //if we have less than 4 matches then return failure (cannot compute homography)
     if (M < 4) {
@@ -83,8 +116,7 @@ RansacResult run_ransac(
 
         // store the best model based on the number of inliers and median error
         if (current_inliers > 0) {
-            std::sort(current_errors.begin(), current_errors.end());
-            double median = current_errors[current_errors.size() / 2];
+            double median = compute_median(current_errors);
 
             if (current_inliers > best_inliers || (current_inliers == best_inliers && median < best_median)) {
                 best_inliers = current_inliers;
@@ -99,13 +131,22 @@ RansacResult run_ransac(
         // using adaptive ransac 
         if (adaptive && best_inliers > 0) {
             double w_hat = static_cast<double>(best_inliers) / M;
-            if (w_hat >= 0.9999) { 
+            if (w_hat >= 1.0) {
                 break; 
             }
             double w4 = std::pow(w_hat, 4);
             if (w4 < 1.0) {
-                double T_new = std::log(1.0 - confidence) / std::log(1.0 - w4);
-                T_limit = std::min(T_limit, static_cast<int>(std::ceil(T_new)));
+                const double numerator = std::log1p(-confidence);
+                const double denominator = std::log1p(-w4);
+                if (denominator < 0.0) {
+                    const double t_new = std::ceil(numerator / denominator);
+                    if (std::isfinite(t_new) && t_new > 0.0) {
+                        const int capped = static_cast<int>(
+                            std::min(t_new, static_cast<double>(
+                                std::numeric_limits<int>::max())));
+                        T_limit = std::min(T_limit, capped);
+                    }
+                }
             }
         }
     } 
@@ -134,22 +175,12 @@ RansacResult run_ransac(
         }
 
         if (final_inliers >= 4) {
-            std::sort(final_errors.begin(), final_errors.end());
             result.success = true;
             result.H = *refit_H_opt;
             result.inliers_count = final_inliers;
-            result.median_error = final_errors[final_errors.size() / 2];
+            result.median_error = compute_median(final_errors);
             result.inlier_matches = final_inlier_matches;
         }
-    }
-    
-    // if the refit fails keep best_H found in the loop
-    if (!result.success) {
-        result.success = true;
-        result.H = *best_H;
-        result.inliers_count = best_inliers;
-        result.median_error = best_median;
-        result.inlier_matches = best_inlier_matches; 
     }
 
     return result;
