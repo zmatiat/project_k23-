@@ -454,6 +454,7 @@ int main(int argc, char* argv[]) try {
     double total_after_ap10 = 0.0;
     double total_time_ms = 0.0;
     double total_matching_time_ms = 0.0;
+    double total_verification_time_ms = 0.0;
     int query_count = 0;
     int queries_with_fewer_than_C = 0;
 
@@ -545,6 +546,12 @@ int main(int argc, char* argv[]) try {
 
         // Sort by inliers, then median error, then original retrieval rank.
         image_search::sort_candidates(reranked_candidates);
+
+        // Include matching, RANSAC and reranking, excluding feature loading,
+        // metric computation and output. matching_start begins verification.
+        const auto verification_end = std::chrono::steady_clock::now();
+        const double verification_time_ms = std::chrono::duration<double, std::milli>(verification_end - matching_start).count();
+        total_verification_time_ms += verification_time_ms;
 
         // Evaluation needs database indices, not positions in the Top-C list.
         // Preserve the original ranked_indices for the Before metrics.
@@ -650,10 +657,14 @@ int main(int argc, char* argv[]) try {
     const double mean_after_recall10 = total_after_recall10 / query_count;
     const double after_map10 = total_after_ap10 / query_count;
     double avg_time = total_time_ms / query_count;
+    const double avg_verification_time = total_verification_time_ms / query_count;
+    const double avg_total_time = avg_time + avg_verification_time;
 
     image_search::write_retrieval_summary(out_file, "Before", mean_recall5, mean_recall10, map10);
     image_search::write_retrieval_summary(out_file, "After", mean_after_recall5, mean_after_recall10, after_map10);
     out_file << "AverageCandidateTimeMs: " << avg_time << '\n';
+    out_file << "AverageVerificationTimeMs: " << avg_verification_time << '\n';
+    out_file << "AverageTotalTimeMs: " << avg_total_time << '\n';
     out_file.close();
 
     std::cout << "\n========================================\n";
@@ -661,7 +672,9 @@ int main(int argc, char* argv[]) try {
     std::cout << "Results saved to: " << o << "\n";
     image_search::write_retrieval_summary(std::cout, "Before", mean_recall5, mean_recall10, map10);
     image_search::write_retrieval_summary(std::cout, "After", mean_after_recall5, mean_after_recall10, after_map10);
-    std::cout << "Average query time: " << avg_time << " ms\n";
+    std::cout << "Average candidate time: " << avg_time << " ms\n";
+    std::cout << "Average verification time: " << avg_verification_time << " ms\n";
+    std::cout << "Average total time: " << avg_total_time << " ms\n";
     std::cout << "Average matching time: " << total_matching_time_ms / query_count << " ms\n";
     std::cout << "SIFT cache hits: " << feature_store.cache_hits() << '\n';
     std::cout << "SIFT extractions: " << feature_store.extractions() << '\n';
