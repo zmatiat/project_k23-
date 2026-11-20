@@ -36,6 +36,14 @@ int main() {
     assert(text.find("After-AP@10: 0.9\n") != std::string::npos);
     assert(text.find("MeanBeforeMAP@10: 0.3\n") != std::string::npos);
     assert(text.find("MeanAfterMAP@10: 0.9\n") != std::string::npos);
+    std::ostringstream homography_output;
+    image_search::write_homography_summary(homography_output, 115, 0.0, 0.0, std::nullopt);
+    assert(homography_output.str().find("HomographyPairs: 115\n") != std::string::npos);
+    assert(homography_output.str().find("ValidHomographyRate: 0\n") != std::string::npos);
+    assert(homography_output.str().find("MeanCornerErrorPx: NA\n") != std::string::npos);
+    std::ostringstream perfect;
+    image_search::write_homography_summary(perfect, 5, 1.0, 1.0, 0.0);
+    assert(perfect.str().find("MeanCornerErrorPx: 0\n") != std::string::npos);
     std::cout << "Before/after metric output tests passed\n";
     return 0;
 }

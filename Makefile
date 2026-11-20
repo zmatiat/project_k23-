@@ -30,7 +30,8 @@ src/lsh.cpp \
 src/hypercube.cpp \
 src/ivfflat.cpp \
 src/ivfpq.cpp \
-src/reranking.cpp
+src/reranking.cpp \
+src/homography_evaluation.cpp
 
 OBJ = $(SRC:.cpp=.o)
 

@@ -4,8 +4,38 @@
 #include <cmath>
 #include <fstream>
 #include <limits>
+#include <algorithm>
+#include <stdexcept>
+#include <Eigen/SVD>
 
 namespace image_search {
+namespace {
+
+// Normalize before testing invertibility so the test is scale independent.
+std::optional<cv::Matx33d> normalized_valid_homography(const cv::Matx33d& H) {
+    double scale = 0.0;
+    for (double value : H.val) {
+        if (!std::isfinite(value)) return std::nullopt;
+        scale = std::max(scale, std::abs(value));
+    }
+    if (scale == 0.0) return std::nullopt;
+    cv::Matx33d normalized;
+    Eigen::Matrix3d matrix;
+    for (int row = 0; row < 3; ++row) {
+        for (int col = 0; col < 3; ++col) {
+            matrix(row, col) = normalized(row, col) = H(row, col) / scale;
+        }
+    }
+    const Eigen::JacobiSVD<Eigen::Matrix3d> svd(matrix);
+    const auto& values = svd.singularValues();
+    if (svd.info() != Eigen::Success || !values.allFinite() || values(0) <= 0.0 ||
+        values(2) / values(0) <= 1e-12) {
+        return std::nullopt;
+    }
+    return normalized;
+}
+
+} // namespace
 
 std::optional<cv::Matx33d> read_ground_truth_homography(
     const char* homography_file) {
@@ -31,6 +61,7 @@ std::optional<cv::Matx33d> read_ground_truth_homography(
             }
         }
     }
+    if (!normalized_valid_homography(homography)) return std::nullopt;
     return homography;
 }
 
@@ -109,9 +140,56 @@ double project_corner_error(
             finite = false;
             return std::numeric_limits<double>::infinity();
         }
-        sum += cv::norm(estimated_point - ground_point);
+        const double distance = std::hypot(estimated_point.x - ground_point.x,
+                                           estimated_point.y - ground_point.y);
+        if (!std::isfinite(distance)) {
+            finite = false;
+            return std::numeric_limits<double>::infinity();
+        }
+        // Divide before summing to avoid overflow for large finite distances.
+        sum += distance / 4.0;
     }
-    return sum / 4.0;
+    return sum;
+}
+
+std::optional<double> evaluate_homography(
+    const cv::Matx33d& estimated, int final_inliers,
+    const cv::Matx33d& ground_truth, cv::Size query_size) {
+    if (final_inliers < 4) return std::nullopt;
+    const auto H = normalized_valid_homography(estimated);
+    const auto gt = normalized_valid_homography(ground_truth);
+    if (!H || !gt) return std::nullopt;
+    bool finite = false;
+    const double error = project_corner_error(*H, *gt, query_size.width,
+                                             query_size.height, finite);
+    if (!finite || !std::isfinite(error)) return std::nullopt;
+    return error;
+}
+
+void HomographyMetrics::add_pair(std::optional<double> corner_error) {
+    if (corner_error && (!std::isfinite(*corner_error) || *corner_error < 0.0)) {
+        throw std::invalid_argument("Corner error must be finite and nonnegative, or nullopt");
+    }
+    ++relevant_pairs_;
+    if (!corner_error) return;
+    ++valid_pairs_;
+    if (*corner_error < 5.0) ++accurate_pairs_5px_;
+    // Failures never contribute zero to this mean.
+    mean_corner_error_ += (*corner_error - mean_corner_error_) /
+                          static_cast<double>(valid_pairs_);
+}
+
+double HomographyMetrics::valid_rate() const {
+    return relevant_pairs_ ? static_cast<double>(valid_pairs_) / relevant_pairs_ : 0.0;
+}
+
+double HomographyMetrics::accurate_rate_5px() const {
+    return relevant_pairs_ ? static_cast<double>(accurate_pairs_5px_) / relevant_pairs_ : 0.0;
+}
+
+std::optional<double> HomographyMetrics::mean_corner_error() const {
+    if (!valid_pairs_) return std::nullopt;
+    return mean_corner_error_;
 }
 
 } // namespace image_search
