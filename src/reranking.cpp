@@ -28,4 +28,16 @@ void sort_candidates(std::vector<CandidateResult>& candidates) {
         });
 }
 
+void sort_candidates_by_matches(std::vector<CandidateResult>& candidates) {
+    //naive ranking uses only the number of accepted sift matches.
+    std::stable_sort(candidates.begin(), candidates.end(),
+        [](const CandidateResult& a, const CandidateResult& b) {
+            if (a.sift_matches != b.sift_matches) {
+                return a.sift_matches > b.sift_matches;
+            }
+            //keep the original retrieval order when match counts tie.
+            return a.initial_rank < b.initial_rank;
+        });
+}
+
 } // namespace image_search
