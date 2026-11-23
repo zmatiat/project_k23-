@@ -626,6 +626,11 @@ int main(int argc, char* argv[]) try {
         const double after_r5 = image_search::recall_at_k(after_ranked_indices, relevant_indices, 5);
         const double after_r10 = image_search::recall_at_k(after_ranked_indices, relevant_indices, 10);
         const double after_ap10 = image_search::precision_at_k(after_ranked_indices, relevant_indices, 10);
+        const double matches_r5 = image_search::recall_at_k(matches_ranked_indices, relevant_indices, 5);
+        const double matches_r10 = image_search::recall_at_k(matches_ranked_indices, relevant_indices, 10);
+        const double matches_ap10 = image_search::precision_at_k(matches_ranked_indices, relevant_indices, 10);
+
+        image_search::print_retrieval_metrics(std::cout, "Matches", matches_r5, matches_r10, matches_ap10);
 
         total_recall5 += r5;
         total_recall10 += r10;
