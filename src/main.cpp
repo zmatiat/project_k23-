@@ -561,13 +561,7 @@ int main(int argc, char* argv[]) try {
         // Independent copy of the same candidates.
         auto matches_ranked_candidates = reranked_candidates;
 
-        std::sort(matches_ranked_candidates.begin(), matches_ranked_candidates.end(), [](const auto& a, const auto& b) {
-            if (a.sift_matches != b.sift_matches) {
-                return a.sift_matches > b.sift_matches;
-            }
-            return a.initial_rank < b.initial_rank;
-        }
-        );
+        image_search::sort_candidates_by_matches(matches_ranked_candidates);
 
         // Ground truth is used only after estimation/ranking, outside timed
         // verification. Evaluate all retrieved relevant pairs, not only Top-10.
