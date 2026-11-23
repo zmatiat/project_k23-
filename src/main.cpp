@@ -704,7 +704,14 @@ int main(int argc, char* argv[]) try {
             }
             out_file << '\n';
         }
+        for (std::size_t rank = 0; rank < std::min(matches_ranked_candidates.size(), std::size_t{10}); ++rank) {
+            const auto& candidate = matches_ranked_candidates[rank];
+            out_file << "Matches-Rank-" << rank + 1 << ": " << ranked_ids.at(static_cast<std::size_t>(candidate.initial_rank)) << '\n';
+            out_file << "Matches-Count-" << rank + 1 << ": " << candidate.sift_matches << '\n';
+        }
+        
         image_search::print_retrieval_metrics(out_file, "Before", r5, r10, ap10);
+        image_search::print_retrieval_metrics(out_file, "Matches", matches_r5, matches_r10, matches_ap10);
         image_search::print_retrieval_metrics(out_file, "After", after_r5, after_r10, after_ap10);
     }
 
