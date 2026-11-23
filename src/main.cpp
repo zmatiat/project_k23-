@@ -555,6 +555,17 @@ int main(int argc, char* argv[]) try {
         const double verification_time_ms = std::chrono::duration<double, std::milli>(verification_end - matching_start).count();
         total_verification_time_ms += verification_time_ms;
 
+        // Independent copy of the same candidates.
+        auto matches_ranked_candidates = reranked_candidates;
+
+        std::sort(matches_ranked_candidates.begin(), matches_ranked_candidates.end(), [](const auto& a, const auto& b) {
+            if (a.sift_matches != b.sift_matches) {
+                return a.sift_matches > b.sift_matches;
+            }
+            return a.initial_rank < b.initial_rank;
+        }
+        );
+
         // Ground truth is used only after estimation/ranking, outside timed
         // verification. Evaluate all retrieved relevant pairs, not only Top-10.
         // Unretrieved and failed pairs still count in both rate denominators.
@@ -588,6 +599,14 @@ int main(int argc, char* argv[]) try {
             after_ranked_indices.push_back(static_cast<std::size_t>(candidate.image_id));
         }
         
+        // Database indices in match-count ranking order.
+        std::vector<std::size_t> matches_ranked_indices;
+        matches_ranked_indices.reserve(matches_ranked_candidates.size());
+
+        for (const auto& candidate : matches_ranked_candidates) {
+            matches_ranked_indices.push_back(static_cast<std::size_t>(candidate.image_id));
+        }
+
         // Count queries that returned fewer than C results
         if (ranked_indices.size() < static_cast<std::size_t>(C)) {
             ++queries_with_fewer_than_C;
