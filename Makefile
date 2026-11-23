@@ -31,7 +31,8 @@ src/hypercube.cpp \
 src/ivfflat.cpp \
 src/ivfpq.cpp \
 src/reranking.cpp \
-src/homography_evaluation.cpp
+src/homography_evaluation.cpp \
+src/grouped_evaluation.cpp
 
 OBJ = $(SRC:.cpp=.o)
 
