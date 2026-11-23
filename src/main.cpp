@@ -453,6 +453,9 @@ int main(int argc, char* argv[]) try {
     double total_after_recall5 = 0.0;
     double total_after_recall10 = 0.0;
     double total_after_ap10 = 0.0;
+    double total_matches_recall5 = 0.0;
+    double total_matches_recall10 = 0.0;
+    double total_matches_ap10 = 0.0;
     double total_time_ms = 0.0;
     double total_matching_time_ms = 0.0;
     double total_verification_time_ms = 0.0;
@@ -635,6 +638,9 @@ int main(int argc, char* argv[]) try {
         total_recall5 += r5;
         total_recall10 += r10;
         total_ap10 += ap10;
+        total_matches_recall5 += matches_r5;
+        total_matches_recall10 += matches_r10;
+        total_matches_ap10 += matches_ap10;
         total_after_recall5 += after_r5;
         total_after_recall10 += after_r10;
         total_after_ap10 += after_ap10;
@@ -709,13 +715,15 @@ int main(int argc, char* argv[]) try {
             out_file << "Matches-Rank-" << rank + 1 << ": " << ranked_ids.at(static_cast<std::size_t>(candidate.initial_rank)) << '\n';
             out_file << "Matches-Count-" << rank + 1 << ": " << candidate.sift_matches << '\n';
         }
-        
+
         image_search::print_retrieval_metrics(out_file, "Before", r5, r10, ap10);
         image_search::print_retrieval_metrics(out_file, "Matches", matches_r5, matches_r10, matches_ap10);
         image_search::print_retrieval_metrics(out_file, "After", after_r5, after_r10, after_ap10);
     }
-
     // compute mean metrics
+    const double mean_matches_recall5 = total_matches_recall5 / query_count;
+    const double mean_matches_recall10 = total_matches_recall10 / query_count;
+    const double matches_map10 = total_matches_ap10 / query_count;
     double mean_recall5 = total_recall5 / query_count;
     double mean_recall10 = total_recall10 / query_count;
     double map10 = total_ap10 / query_count;
@@ -727,6 +735,7 @@ int main(int argc, char* argv[]) try {
     const double avg_total_time = avg_time + avg_verification_time;
 
     image_search::write_retrieval_summary(out_file, "Before", mean_recall5, mean_recall10, map10);
+    image_search::write_retrieval_summary(out_file, "Matches", mean_matches_recall5, mean_matches_recall10, matches_map10);
     image_search::write_retrieval_summary(out_file, "After", mean_after_recall5, mean_after_recall10, after_map10);
     out_file << "AverageCandidateTimeMs: " << avg_time << '\n';
     out_file << "AverageVerificationTimeMs: " << avg_verification_time << '\n';
@@ -740,6 +749,7 @@ int main(int argc, char* argv[]) try {
     std::cout << "Evaluation Complete!\n";
     std::cout << "Results saved to: " << o << "\n";
     image_search::write_retrieval_summary(std::cout, "Before", mean_recall5, mean_recall10, map10);
+    image_search::write_retrieval_summary(std::cout, "Matches", mean_matches_recall5, mean_matches_recall10, matches_map10);
     image_search::write_retrieval_summary(std::cout, "After", mean_after_recall5, mean_after_recall10, after_map10);
     std::cout << "Average candidate time: " << avg_time << " ms\n";
     std::cout << "Average verification time: " << avg_verification_time << " ms\n";
