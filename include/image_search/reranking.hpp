@@ -14,5 +14,6 @@ struct CandidateResult {
 };
 
 void sort_candidates(std::vector<CandidateResult>& candidates);
+void sort_candidates_by_matches(std::vector<CandidateResult>& candidates);
 
 } // namespace image_search
