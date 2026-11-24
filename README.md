@@ -187,10 +187,34 @@ make -j2
 
 |        Παράμετρος       |   Προεπιλογή   |              Περιγραφή               |
 |-------------------------|----------------|--------------------------------------|
-| `-kclusters <int>`      |      `33`      | Αριθμός clusters του IVF ευρετηρίου. |
+| `-kclusters <int>`      | Υποχρεωτική | Αριθμός clusters του IVF ευρετηρίου. |
 | `-nprobe <int>`         |       `4`      | Αριθμός clusters που ελέγχονται.     |
 | `-M <int>`              |      `16`      | Αριθμός υποδιανυσμάτων του PQ. vocab διαιρείται ακριβώς με M. |
 | `-nbits <int>`          |       `8`      | Bits ανά υποχώρο με codebook μεγέθους `2^nbits` και μέγιστο `8`. |
+
+Η IVFPQ κωδικοποιεί τα residuals `x - c(x)` και υπολογίζει ADC μέσω
+ξεχωριστού LUT για το residual `q - c` κάθε επιλεγμένου IVF cluster,
+όπως στις διαφάνειες 48–49 του `1.nnClusterImage.pdf`.
+
+Οι κωδικοί αποθηκεύονται στην κλάση `PqCodes` σε ένα ενιαίο buffer bytes.
+Κάθε δείκτης υποκέντρου καταλαμβάνει ακριβώς `nbits` bits, ακόμη και όταν
+`nbits < 8`. Για `N` εικόνες και `M` υποχώρους το payload είναι
+`ceil(N * M * nbits / 8)` bytes, χωρίς ξεχωριστό vector ανά εικόνα.
+Για παράδειγμα, `N=25000`, `vocab=256`, `M=16`, `nbits=8` σημαίνει
+400000 bytes κωδικών αντί 51200000 bytes για τα αρχικά BoVW doubles.
+Αυτό συγκρίνει μόνο τα payloads: επιπλέον απαιτούνται IDs/inverted lists,
+IVF centers, PQ codebooks και τα SIFT χαρακτηριστικά της 2ης εργασίας.
+
+Κατά την κατασκευή επαναχρησιμοποιείται ο χώρος των BoVW για τα residuals
+και εκπαιδεύεται ένας υποχώρος κάθε φορά. Μετά την κωδικοποίηση
+αποδεσμεύονται τόσο τα BoVW όσο και τα residuals. Η αναζήτηση διαβάζει
+απευθείας τους συμπιεσμένους κωδικούς και κρατά έως `C` αποτελέσματα
+σε heap, χωρίς αποσυμπίεση της βάσης ή ακριβή επανακατάταξη με τα BoVW.
+Τα SIFT διατηρούνται για το επόμενο στάδιο matching/RANSAC.
+
+Το terminal αναφέρει `IVFPQ raw BoVW payload bytes`,
+`IVFPQ packed code bytes` και `IVFPQ retained raw BoVW vectors` (0 μετά
+την κατασκευή). Οι τιμές αυτές δεν αποτελούν μέτρηση συνολικού process RSS.
 
 ## Έξοδος και αξιολόγηση
 Για κάθε query το αρχείο εξόδου περιλαμβάνει `Candidates`, έως δέκα
@@ -311,6 +335,15 @@ cmake --build build --target test_sift_matching test_homography -j2
 ./build/test_homography
 ```
 
+Η IVFPQ ελέγχεται για packing 1–8 bits, όρια byte, δείκτη 255,
+ακριβές μέγεθος payload, ίδιες αποστάσεις/κατάταξη με ανακατασκευή των
+κωδικοποιημένων διανυσμάτων και ισοδυναμία εκπαίδευσης ανά υποχώρο:
+
+```bash
+cmake --build build --target test_ivfpq -j2
+OMP_NUM_THREADS=2 ./build/test_ivfpq
+```
+
 Έλεγχος αποθήκευσης/φόρτωσης SIFT, με προαιρετική πραγματική εικόνα:
 
 ```bash
@@ -329,7 +362,9 @@ cmake --build build --target test_sift_feature_store -j2
 Η αξιολόγηση ομογραφίας έχει unit tests και ένα προαιρετικό integration test
 με μικρά προσωρινά fixtures από HPatches. Καλύπτει παρονομαστή 115,
 αποτυχίες/`NA`, σχετικά ζεύγη εκτός Top-10, σύντομες λίστες υποψηφίων,
-απουσία ground truth και ανεξαρτησία της κατάταξης από το ground truth:
+απουσία ground truth και ανεξαρτησία της κατάταξης από το ground truth.
+Ελέγχει επίσης εκτέλεση IVFPQ με packed codes και αποδέσμευση των BoVW
+μέσα από τη `main()`:
 
 ```bash
 cmake --build build --target test_homography_metrics_integration test_homography_evaluation test_output -j2

@@ -387,7 +387,7 @@ int main(int argc, char* argv[]) try {
 
     // Build IVFPQ index once for the entire database
     std::vector<cv::Mat> ivfpq_codebooks;
-    std::vector<std::vector<std::size_t>> ivfpq_database_codes;
+    image_search::PqCodes ivfpq_database_codes;
 
     if (method == "ivfpq") {
         if (database_vectors.empty() || database_vectors[0].empty() || kclusters <= 0 || kclusters > static_cast<int>(database_vectors.size()) || nprobe <= 0 || nprobe > kclusters || M <= 0 || database_vectors[0].size() % M != 0 || nbits <= 0 || nbits > 8) {
@@ -408,22 +408,29 @@ int main(int argc, char* argv[]) try {
         // Build inverted lists
         ivf_lists = image_search::build_inverted_lists(database_vectors, ivf_centers);
 
-        // Compute residuals relative to the assigned IVF centers
-        auto residuals = image_search::build_ivfpq_residuals(database_vectors, ivf_centers, ivf_lists);
+        const auto raw_bovw_bytes = database_vectors.size() * database_vectors[0].size() * sizeof(double);
 
-        // Split residuals vectors into PQ subspaces
-        auto pq_subspaces = image_search::build_pq_subspaces(residuals, M);
+        // Reuse the BoVW buffer for residuals, rather than retaining the raw
+        // database alongside its compressed index. IDs and SIFT stay available
+        // for geometric verification; IVFPQ retrieval only needs packed codes.
+        auto residuals = image_search::build_ivfpq_residuals(std::move(database_vectors), ivf_centers, ivf_lists);
+        std::vector<std::vector<double>>().swap(database_vectors);
 
-        // Train PQ codebooks using residuals subvectors
-        ivfpq_codebooks = image_search::train_pq_codebooks(pq_subspaces, codebook_size, static_cast<unsigned int>(seed));
+        // Train one subspace at a time to avoid a second full residual copy.
+        ivfpq_codebooks = image_search::train_pq_codebooks(residuals, M, codebook_size, static_cast<unsigned int>(seed));
 
-        // Encode residual vectors instead of original vectors 
-        ivfpq_database_codes = image_search::encode_pq_database(residuals, ivfpq_codebooks);
+        // Store exactly nbits per centroid index, including for nbits < 8.
+        ivfpq_database_codes = image_search::encode_pq_database(residuals, ivfpq_codebooks, nbits);
+        std::vector<std::vector<double>>().swap(residuals);
 
         std::cout << "IVFPQ index built successfully.\n";
         std::cout << "IVFPQ clusters: " << ivf_centers.rows << '\n';
         std::cout << "PQ  subspaces: " << M << '\n';
         std::cout << "PQ codebook size: " << codebook_size << '\n';
+        // Payload comparison only: excludes IDs, centroids/codebooks and SIFT.
+        std::cout << "IVFPQ raw BoVW payload bytes: " << raw_bovw_bytes << '\n';
+        std::cout << "IVFPQ packed code bytes: " << ivfpq_database_codes.storage_bytes() << '\n';
+        std::cout << "IVFPQ retained raw BoVW vectors: " << database_vectors.size() << '\n';
     }
 
         

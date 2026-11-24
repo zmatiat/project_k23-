@@ -8,11 +8,96 @@
 #include <cmath>
 
 namespace image_search {
-std::vector<std::vector<double>> build_ivfpq_residuals(const std::vector<std::vector<double>>& database, const cv::Mat& ivf_centers, const std::vector<std::vector<std::size_t>>& inverted_lists) {
-    if (database.empty() || ivf_centers.empty() || database[0].size() != static_cast<std::size_t>(ivf_centers.cols) || inverted_lists.size() != static_cast<std::size_t>(ivf_centers.rows)) {
+namespace {
+
+void validate_codebooks(const std::vector<cv::Mat>& codebooks, std::size_t dims) {
+    if (codebooks.empty() || dims == 0 || dims % codebooks.size() != 0) {
+        throw std::invalid_argument("Invalid PQ dimensions or empty codebooks");
+    }
+    for (const auto& codebook : codebooks) {
+        if (codebook.empty() || codebook.type() != CV_32F || codebook.rows > 256 ||
+            static_cast<std::size_t>(codebook.cols) != dims / codebooks.size()) {
+            throw std::invalid_argument("PQ codebooks need 1..256 float centroids of matching dimension");
+        }
+    }
+}
+
+bool nearer(const RankedResult& a, const RankedResult& b) {
+    return a.distance == b.distance ? a.index < b.index : a.distance < b.distance;
+}
+
+// Keep only top_k candidates while scanning. The heap root is the worst
+// retained result, so query workspace does not grow with an IVF list's size.
+void retain_candidate(std::vector<RankedResult>& heap, RankedResult candidate, std::size_t top_k) {
+    if (top_k == 0) return;
+    if (heap.size() < top_k) {
+        heap.push_back(candidate);
+        std::push_heap(heap.begin(), heap.end(), nearer);
+    } else if (nearer(candidate, heap.front())) {
+        std::pop_heap(heap.begin(), heap.end(), nearer);
+        heap.back() = candidate;
+        std::push_heap(heap.begin(), heap.end(), nearer);
+    }
+}
+
+} // namespace
+
+PqCodes::PqCodes(std::size_t count, std::size_t subquantizers, int nbits)
+    : count_(count), subquantizers_(subquantizers), nbits_(nbits) {
+    if (!subquantizers || nbits < 1 || nbits > 8) {
+        throw std::invalid_argument("PQ codes require M > 0 and 1 <= nbits <= 8");
+    }
+    const auto limit = std::numeric_limits<std::size_t>::max();
+    if (count > limit / subquantizers ||
+        count * subquantizers > (limit - 7) / static_cast<std::size_t>(nbits)) {
+        throw std::length_error("PQ code buffer size overflows");
+    }
+    bytes_.resize((count * subquantizers * static_cast<std::size_t>(nbits) + 7) / 8);
+}
+
+std::size_t PqCodes::bit_offset(std::size_t index, std::size_t subquantizer) const {
+    if (index >= count_ || subquantizer >= subquantizers_) {
+        throw std::out_of_range("PQ code index out of range");
+    }
+    return (index * subquantizers_ + subquantizer) * static_cast<std::size_t>(nbits_);
+}
+
+std::uint8_t PqCodes::get(std::size_t index, std::size_t subquantizer) const {
+    const auto bit = bit_offset(index, subquantizer);
+    const auto byte = bit / 8;
+    const unsigned shift = static_cast<unsigned>(bit % 8);
+    unsigned value = bytes_[byte] >> shift;
+    if (shift + nbits_ > 8) value |= static_cast<unsigned>(bytes_[byte + 1]) << (8 - shift);
+    return static_cast<std::uint8_t>(value & ((1u << nbits_) - 1u));
+}
+
+void PqCodes::set(std::size_t index, std::size_t subquantizer, std::size_t value) {
+    const auto bit = bit_offset(index, subquantizer);
+    if (value >= (1u << nbits_)) {
+        throw std::invalid_argument("PQ centroid index does not fit nbits");
+    }
+    const auto byte = bit / 8;
+    const unsigned shift = static_cast<unsigned>(bit % 8);
+    const unsigned mask = ((1u << nbits_) - 1u) << shift;
+    const unsigned encoded = static_cast<unsigned>(value) << shift;
+    // Preserve adjacent indices when this value shares one or two bytes.
+    bytes_[byte] = static_cast<std::uint8_t>((bytes_[byte] & ~mask) | (encoded & 0xffu));
+    if (shift + nbits_ > 8) {
+        bytes_[byte + 1] = static_cast<std::uint8_t>((bytes_[byte + 1] & ~(mask >> 8)) | (encoded >> 8));
+    }
+}
+
+PqCode PqCodes::code(std::size_t index) const {
+    if (index >= count_) throw std::out_of_range("PQ code index out of range");
+    PqCode result(subquantizers_);
+    for (std::size_t m = 0; m < subquantizers_; ++m) result[m] = get(index, m);
+    return result;
+}
+
+std::vector<std::vector<double>> build_ivfpq_residuals(std::vector<std::vector<double>> database, const cv::Mat& ivf_centers, const std::vector<std::vector<std::size_t>>& inverted_lists) {
+    if (database.empty() || database[0].empty() || ivf_centers.empty() || ivf_centers.type() != CV_32F || database[0].size() != static_cast<std::size_t>(ivf_centers.cols) || inverted_lists.size() != static_cast<std::size_t>(ivf_centers.rows)) {
         throw std::invalid_argument("Invalid IVFPQ residual inputs");
     }
-    std::vector<std::vector<double>> residuals(database.size());
     std::vector<bool> assigned(database.size(), false);
 
     for (std::size_t cluster = 0; cluster < inverted_lists.size(); ++cluster) {
@@ -20,9 +105,8 @@ std::vector<std::vector<double>> build_ivfpq_residuals(const std::vector<std::ve
             if (index >= database.size() || assigned[index] || database[index].size() != database[0].size()) {
                 throw std::invalid_argument("Invalid or duplicate IVF assignment");
             }
-            residuals[index].resize(database[0].size());
             for (std::size_t d = 0; d < database[index].size(); ++d) {
-                residuals[index][d] = database[index][d] - static_cast<double>(ivf_centers.at<float>(static_cast<int>(cluster), static_cast<int>(d)));
+                database[index][d] -= static_cast<double>(ivf_centers.at<float>(static_cast<int>(cluster), static_cast<int>(d)));
             }
             assigned[index] = true;
         }
@@ -33,7 +117,7 @@ std::vector<std::vector<double>> build_ivfpq_residuals(const std::vector<std::ve
         throw std::invalid_argument("IVFPQ inverted lists omit database vectors");
     }
 
-    return residuals;
+    return database;
 }
 
 std::vector<std::vector<double>> split_vectors(const std::vector<double>& vectors, int M) {
@@ -94,8 +178,8 @@ std::vector<cv::Mat> train_pq_codebooks(const std::vector<std::vector<std::vecto
     if (subspaces.empty()) {
         throw std::invalid_argument("PQ subspaces are empty");
     }
-    if (codebook_size <= 0) {
-        throw std::invalid_argument("PQ codebook size must be positive");
+    if (codebook_size <= 0 || codebook_size > 256) {
+        throw std::invalid_argument("PQ codebook size must be in [1, 256]");
     }
 
     std::vector<cv::Mat> codebooks;
@@ -127,70 +211,87 @@ std::vector<cv::Mat> train_pq_codebooks(const std::vector<std::vector<std::vecto
     return codebooks;
 }
 
-std::vector<std::size_t> encode_pq_vector(const std::vector<double>& vector, const std::vector<cv::Mat>& codebooks) {
-    if (vector.empty()) {
-        throw std::invalid_argument("PQ vector is empty");
+std::vector<cv::Mat> train_pq_codebooks(const std::vector<std::vector<double>>& residuals,
+                                      int M, int codebook_size, unsigned seed) {
+    if (residuals.empty() || residuals[0].empty() || M <= 0 || residuals[0].size() % static_cast<std::size_t>(M) != 0 || codebook_size <= 0 || codebook_size > 256 || static_cast<std::size_t>(codebook_size) > residuals.size()) {
+        throw std::invalid_argument("Invalid PQ training dimensions or codebook size");
     }
-    if (codebooks.empty()) {
-        throw std::invalid_argument("PQ codebooks are empty");
+    const auto dims = residuals[0].size();
+    for (const auto& residual : residuals) {
+        if (residual.size() != dims) throw std::invalid_argument("Inconsistent PQ training dimensions");
     }
-    const int M = static_cast<int>(codebooks.size());
-    auto subvectors = split_vectors(vector, M);
+    const auto subdims = dims / static_cast<std::size_t>(M);
+    std::vector<cv::Mat> codebooks;
+    codebooks.reserve(static_cast<std::size_t>(M));
+    // Only N*(d/M) floats are needed temporarily, rather than another N*d
+    // doubles plus N*M small vectors for all subspaces at once.
+    for (int m = 0; m < M; ++m) {
+        cv::Mat training(static_cast<int>(residuals.size()), static_cast<int>(subdims), CV_32F);
+        for (std::size_t i = 0; i < residuals.size(); ++i) {
+            float* row = training.ptr<float>(static_cast<int>(i));
+            for (std::size_t d = 0; d < subdims; ++d) {
+                row[d] = static_cast<float>(residuals[i][static_cast<std::size_t>(m) * subdims + d]);
+            }
+        }
+        codebooks.push_back(train_kmeans(training, codebook_size, seed, 50));
+    }
+    return codebooks;
+}
 
-    std::vector<std::size_t> code;
+PqCode encode_pq_vector(const std::vector<double>& vector, const std::vector<cv::Mat>& codebooks) {
+    validate_codebooks(codebooks, vector.size());
+    const auto subdims = vector.size() / codebooks.size();
+
+    PqCode code;
     code.reserve(codebooks.size());
 
     for (std::size_t m = 0; m < codebooks.size(); ++m) {
         const cv::Mat& codebook = codebooks[m];
-        if (codebook.empty()) {
-            throw std::invalid_argument("PQ codebook is empty");
-        }
-        if (codebook.cols != static_cast<int>(subvectors[m].size())) {
-            throw std::invalid_argument("PQ subvector and codebook dimensions do not match");
-        }
-
         double best_distance = std::numeric_limits<double>::max();
         std::size_t best_centroid = 0;
 
         for (int c = 0; c < codebook.rows; ++c) {
-            std::vector<double> centroid(subvectors[m].size());
-            for (std::size_t j = 0; j < subvectors[m].size(); ++j) {
-                centroid[j] = static_cast<double>(codebook.at<float>(c, static_cast<int>(j)));
+            double distance = 0.0;
+            for (std::size_t j = 0; j < subdims; ++j) {
+                const double diff = vector[m * subdims + j] - codebook.at<float>(c, static_cast<int>(j));
+                distance += diff * diff;
             }
-            double distance = euclidean_distance(subvectors[m], centroid);
             if (distance < best_distance) {
                 best_distance = distance;
                 best_centroid = static_cast<std::size_t>(c);
             }
         }
-        code.push_back(best_centroid);
+        code.push_back(static_cast<std::uint8_t>(best_centroid));
     }
 
     return code;
 }
 
-std::vector<std::vector<std::size_t>> encode_pq_database(const std::vector<std::vector<double>>& database, const std::vector<cv::Mat>& codebooks) {
+PqCodes encode_pq_database(const std::vector<std::vector<double>>& database, const std::vector<cv::Mat>& codebooks, int nbits) {
     if (database.empty()) {
         throw std::invalid_argument("PQ database is empty");
     }
-    if (codebooks.empty()) {
-        throw std::invalid_argument("PQ codebooks are empty");
+    validate_codebooks(codebooks, database[0].size());
+    PqCodes codes(database.size(), codebooks.size(), nbits);
+    for (const auto& codebook : codebooks) {
+        if (codebook.rows > (1 << nbits)) {
+            throw std::invalid_argument("PQ codebook size exceeds nbits capacity");
+        }
     }
 
-    std::vector<std::vector<std::size_t>> codes;
-    codes.reserve(database.size());
-
-    for (const auto& vector : database) {
-        codes.push_back(encode_pq_vector(vector, codebooks));
+    for (std::size_t i = 0; i < database.size(); ++i) {
+        if (database[i].size() != database[0].size()) {
+            throw std::invalid_argument("Inconsistent PQ database dimensions");
+        }
+        const auto code = encode_pq_vector(database[i], codebooks);
+        for (std::size_t m = 0; m < codebooks.size(); ++m) codes.set(i, m, code[m]);
     }
 
     return codes;
 }
 
-double pq_distance(const std::vector<double>& query, const std::vector<std::size_t>& code, const std::vector<cv::Mat>& codebooks) {
-    if (codebooks.empty()) {
-        throw std::invalid_argument("PQ codebooks are empty");
-    }
+double pq_distance(const std::vector<double>& query, std::span<const std::uint8_t> code, const std::vector<cv::Mat>& codebooks) {
+    validate_codebooks(codebooks, query.size());
     if (code.size() != codebooks.size()) {
         throw std::invalid_argument("PQ code size does not match codebooks");
     }
@@ -214,10 +315,12 @@ double pq_distance(const std::vector<double>& query, const std::vector<std::size
 
 // The query is the residual q - c for one IVF cluster.
 // Build a lookup table once and use it for all candidates.
-std::vector<RankedResult> rank_ivfpq_candidates(const std::vector<double>& query, const std::vector<std::vector<std::size_t>>& database_codes, const std::vector<std::size_t>& candidates, const std::vector<cv::Mat>& codebooks, std::size_t top_k) {
-    if (codebooks.empty()) {
-        throw std::invalid_argument("PQ codebooks are empty");
+std::vector<RankedResult> rank_ivfpq_candidates(const std::vector<double>& query, const PqCodes& database_codes, const std::vector<std::size_t>& candidates, const std::vector<cv::Mat>& codebooks, std::size_t top_k) {
+    validate_codebooks(codebooks, query.size());
+    if (database_codes.subquantizers() != codebooks.size()) {
+        throw std::invalid_argument("PQ code size does not match codebooks");
     }
+    if (top_k == 0) return {};
 
     // Split the query into M subvectors 
     auto query_parts = split_vectors(query, static_cast<int>(codebooks.size()));
@@ -227,9 +330,6 @@ std::vector<RankedResult> rank_ivfpq_candidates(const std::vector<double>& query
     std::vector<std::vector<double>> lut(codebooks.size());
     for (std::size_t m = 0; m < codebooks.size(); ++m) {
         const cv::Mat& codebook = codebooks[m];
-        if (codebook.empty() || codebook.cols != static_cast<int>(query_parts[m].size())) {
-            throw std::invalid_argument("INvalid PQ codebook dimension");
-        }
         lut[m].resize(static_cast<std::size_t>(codebook.rows));
 
         for (int h = 0; h < codebook.rows; ++h) {
@@ -244,39 +344,35 @@ std::vector<RankedResult> rank_ivfpq_candidates(const std::vector<double>& query
 
     // Rank candidates using the LUT
     std::vector<RankedResult> results;
-    results.reserve(candidates.size());
+    results.reserve(std::min(top_k, candidates.size()));
     for (std::size_t index : candidates) {
-        if (index >= database_codes.size() || database_codes[index].size() != codebooks.size()) {
+        if (index >= database_codes.size()) {
             throw std::invalid_argument("Invalid candidate index or code ");
         }
         double distance = 0.0;
         for (std::size_t m = 0; m < codebooks.size(); ++m) {
-            std::size_t code = database_codes[index][m];
+            std::size_t code = database_codes.get(index, m);
             if (code >= lut[m].size()) {
                 throw std::invalid_argument("Invalid PQ code index");
             }
             distance += lut[m][code];
         }
-        results.push_back({index, distance});
+        retain_candidate(results, {index, distance}, top_k);
     }
     // Sort by increasing distance
-    std::sort(results.begin(), results.end(), [](const RankedResult& a, const RankedResult& b) {
-        if (a.distance == b.distance) {
-            return a.index < b.index; 
-        }
-        return a.distance < b.distance;
-    });
-    if (results.size() > top_k) {
-        results.resize(top_k);
-    }
+    std::sort(results.begin(), results.end(), nearer);
     return results;
     
 }
 
-std::vector<RankedResult> ivfpq_search(const std::vector<double>& query, const std::vector<std::vector<std::size_t>>& database_codes, const cv::Mat& ivf_centers, const std::vector<std::vector<std::size_t>>& inverted_lists, const std::vector<cv::Mat>& codebooks, int nprobe, std::size_t top_k) {
+std::vector<RankedResult> ivfpq_search(const std::vector<double>& query, const PqCodes& database_codes, const cv::Mat& ivf_centers, const std::vector<std::vector<std::size_t>>& inverted_lists, const std::vector<cv::Mat>& codebooks, int nprobe, std::size_t top_k) {
+    if (ivf_centers.type() != CV_32F || inverted_lists.size() != static_cast<std::size_t>(ivf_centers.rows)) {
+        throw std::invalid_argument("Invalid IVFPQ centers or inverted lists");
+    }
     // Find the closest IVF clusters
     auto nearest_clusters = find_nearest_clusters(query, ivf_centers, nprobe);
     std::vector<RankedResult> results;
+    results.reserve(std::min(top_k, database_codes.size()));
 
     // Process each selected IVF cluster separately
     for (std::size_t cluster : nearest_clusters) {
@@ -295,19 +391,11 @@ std::vector<RankedResult> ivfpq_search(const std::vector<double>& query, const s
 
         // Build LUT and rank candidates for this cluster
         auto cluster_results = rank_ivfpq_candidates(query_residual, database_codes, inverted_lists[cluster], codebooks, top_k);
-        results.insert(results.end(), cluster_results.begin(), cluster_results.end());
+        for (const auto& candidate : cluster_results) retain_candidate(results, candidate, top_k);
     }
 
     // Merge results from all clusters 
-    std::sort(results.begin(), results.end(), [](const RankedResult& a, const RankedResult& b) {
-        if (a.distance == b.distance) {
-            return a.index < b.index; 
-        }
-        return a.distance < b.distance;
-    });
-    if (results.size() > top_k) {
-        results.resize(top_k);
-    }
+    std::sort(results.begin(), results.end(), nearer);
     return results;
 }
 
