@@ -3,12 +3,155 @@
 #include "image_search/ivfflat.hpp"
 
 #include <cassert>
+#include <algorithm>
 #include <cmath>
 #include <iostream>
+#include <limits>
 #include <stdexcept>
+#include <utility>
 #include <vector>
 
+namespace {
+
+void check(bool condition, const char* message) {
+    if (!condition) throw std::runtime_error(message);
+}
+
+template<class Exception, class Function>
+void expect_throw(Function function) {
+    bool rejected = false;
+    try { function(); }
+    catch (const Exception&) { rejected = true; }
+    check(rejected, "Expected invalid PQ input to be rejected");
+}
+
+void test_packed_storage() {
+    // Odd N and M force fields and rows to cross byte boundaries. Rewriting
+    // a field must preserve its neighbours, including the final partial byte.
+    for (int bits = 1; bits <= 8; ++bits) {
+        image_search::PqCodes codes(11, 5, bits);
+        const unsigned mask = (1u << bits) - 1u;
+        check(codes.storage_bytes() == (11 * 5 * bits + 7) / 8, "PQ payload has padding/overhead");
+        for (std::size_t i = 0; i < 11; ++i) {
+            for (std::size_t m = 0; m < 5; ++m) codes.set(i, m, (i * 31 + m * 17) & mask);
+        }
+        for (std::size_t i = 0; i < 11; ++i) {
+            for (std::size_t m = 0; m < 5; ++m) {
+                check(codes.get(i, m) == ((i * 31 + m * 17) & mask), "Packed index was corrupted");
+            }
+        }
+        codes.set(4, 2, mask);
+        codes.set(4, 2, 0);
+        for (std::size_t i = 0; i < 11; ++i) {
+            for (std::size_t m = 0; m < 5; ++m) {
+                const auto expected = i == 4 && m == 2 ? 0 : ((i * 31 + m * 17) & mask);
+                check(codes.get(i, m) == expected, "Rewriting a code changed a neighbouring code");
+            }
+        }
+        expect_throw<std::invalid_argument>([&] { codes.set(0, 0, mask + 1); });
+        expect_throw<std::out_of_range>([&] { codes.get(11, 0); });
+        expect_throw<std::out_of_range>([&] { codes.set(0, 5, 0); });
+    }
+    check(image_search::PqCodes(25000, 16, 8).storage_bytes() == 400000,
+          "8-bit PQ must use M bytes per vector");
+    check(image_search::PqCodes(25000, 16, 4).storage_bytes() == 200000,
+          "4-bit PQ must pack two indices per byte");
+    expect_throw<std::invalid_argument>([] { image_search::PqCodes codes(1, 0, 8); });
+    expect_throw<std::invalid_argument>([] { image_search::PqCodes codes(1, 2, 0); });
+    expect_throw<std::invalid_argument>([] { image_search::PqCodes codes(1, 2, 9); });
+    expect_throw<std::length_error>([] {
+        image_search::PqCodes codes(std::numeric_limits<std::size_t>::max(), 16, 8);
+    });
+}
+
+void test_packed_adc() {
+    const cv::Mat centers = (cv::Mat_<float>(2, 4) << 0, 0, 0, 0, 10, 20, 30, 40);
+    const std::vector<std::vector<std::size_t>> lists{{0, 1, 2}, {3, 4, 5}};
+    const std::vector<std::vector<double>> database{
+        {0.3, -0.2, 0.9, -0.8}, {0.7, -0.6, 1.1, -1}, {0.7, -0.6, 1.1, -1},
+        {11.3, 18.8, 31.8, 38.3}, {11.7, 18.4, 32.1, 38}, {11.7, 18.4, 32.1, 38}
+    };
+    const auto residuals = image_search::build_ivfpq_residuals(database, centers, lists);
+    for (int bits = 1; bits <= 8; ++bits) {
+        std::vector<cv::Mat> books;
+        for (int m = 0; m < 2; ++m) {
+            cv::Mat book(1 << bits, 2, CV_32F);
+            for (int h = 0; h < book.rows; ++h) {
+                book.at<float>(h, 0) = static_cast<float>(h) / 8 + static_cast<float>(m) / 2;
+                book.at<float>(h, 1) = -book.at<float>(h, 0);
+            }
+            books.push_back(book);
+        }
+        auto packed = image_search::encode_pq_database(residuals, books, bits);
+        check(packed.storage_bytes() == static_cast<std::size_t>((6 * 2 * bits + 7) / 8), "Wrong encoded payload size");
+        for (const auto& query : std::vector<std::vector<double>>{{0.6, -0.5, 1, -0.9}, {11.4, 18.7, 31.9, 38.2}}) {
+            for (int probes : {1, 2}) {
+                // Independent oracle: reconstruct each compressed residual,
+                // add its IVF center, then compute full squared L2 distance.
+                std::vector<image_search::RankedResult> expected;
+                const int nearest = query[0] < 5 ? 0 : 1;
+                for (int cluster = 0; cluster < 2; ++cluster) {
+                    if (probes == 1 && cluster != nearest) continue;
+                    for (auto i : lists[cluster]) {
+                        double distance = 0;
+                        for (int d = 0; d < 4; ++d) {
+                            const auto code = packed.get(i, static_cast<std::size_t>(d / 2));
+                            const double reconstructed = centers.at<float>(cluster, d) +
+                                static_cast<double>(books[d / 2].at<float>(code, d % 2));
+                            const double diff = query[d] - reconstructed;
+                            distance += diff * diff;
+                        }
+                        expected.push_back({i, distance});
+                    }
+                }
+                std::sort(expected.begin(), expected.end(), [](const auto& a, const auto& b) {
+                    return a.distance == b.distance ? a.index < b.index : a.distance < b.distance;
+                });
+                for (std::size_t top_k : {0u, 2u, 20u}) {
+                    const auto actual = image_search::ivfpq_search(query, packed, centers, lists, books, probes, top_k);
+                    check(actual.size() == std::min(top_k, expected.size()), "Wrong compressed search result count");
+                    for (std::size_t r = 0; r < actual.size(); ++r) {
+                        check(actual[r].index == expected[r].index, "Packed ADC ranking differs from reconstruction");
+                        check(std::abs(actual[r].distance - expected[r].distance) < 1e-9,
+                              "Packed ADC distance differs from reconstruction");
+                    }
+                }
+            }
+        }
+    }
+
+    cv::Mat book(256, 2, CV_32F);
+    for (int h = 0; h < 256; ++h) {
+        book.at<float>(h, 0) = static_cast<float>(h);
+        book.at<float>(h, 1) = -static_cast<float>(h);
+    }
+    const auto highest = image_search::encode_pq_database({{255, -255}}, {book}, 8);
+    check(highest.get(0, 0) == 255, "Centroid 255 was truncated");
+    expect_throw<std::invalid_argument>([&] { image_search::encode_pq_database({{255, -255}}, {book}, 7); });
+    expect_throw<std::invalid_argument>([] {
+        image_search::encode_pq_vector({0, 0}, {cv::Mat::zeros(257, 2, CV_32F)});
+    });
+
+    // Moving the raw database lets residual computation reuse every row.
+    auto disposable = database;
+    const auto* original_buffer = disposable[0].data();
+    const auto moved = image_search::build_ivfpq_residuals(std::move(disposable), centers, lists);
+    check(moved[0].data() == original_buffer, "Residual construction copied the database");
+    check(moved == residuals, "In-place residuals changed their values");
+
+    // One-subspace-at-a-time training must preserve the old PQ model.
+    const auto reference = image_search::train_pq_codebooks(image_search::build_pq_subspaces(residuals, 2), 2, 42);
+    const auto sequential = image_search::train_pq_codebooks(residuals, 2, 2, 42);
+    for (std::size_t m = 0; m < reference.size(); ++m) {
+        check(cv::norm(reference[m], sequential[m], cv::NORM_INF) == 0, "PQ training changed the codebooks");
+    }
+}
+
+} // namespace
+
 int main() {
+    test_packed_storage();
+    test_packed_adc();
 
     // 1. Test split_vectors()
     std::vector<double> v = {
@@ -117,7 +260,8 @@ int main() {
 
     assert(database_codes.size() == database.size());
 
-    for (const auto& code : database_codes) {
+    for (std::size_t i = 0; i < database_codes.size(); ++i) {
+        const auto code = database_codes.code(i);
         assert(code.size() == static_cast<std::size_t>(M));
 
         for (std::size_t m = 0; m < code.size(); ++m) {
@@ -133,7 +277,7 @@ int main() {
     double distance =
         image_search::pq_distance(
             database[0],
-            database_codes[0],
+            database_codes.code(0),
             codebooks
         );
 
@@ -288,7 +432,8 @@ int main() {
 
     assert(residual_codes.size() == database.size());
 
-    for (const auto& code : residual_codes) {
+    for (std::size_t i = 0; i < residual_codes.size(); ++i) {
+        const auto code = residual_codes.code(i);
         assert(code.size() == static_cast<std::size_t>(M));
 
         for (std::size_t m = 0; m < code.size(); ++m) {
@@ -306,7 +451,7 @@ int main() {
     double residual_distance =
         image_search::pq_distance(
             residuals[0],
-            residual_codes[0],
+            residual_codes.code(0),
             residual_codebooks
         );
 
@@ -393,7 +538,7 @@ int main() {
         );
     }
 
-    std::vector<std::size_t> zero_code(
+    image_search::PqCode zero_code(
         static_cast<std::size_t>(M), 0
     );
 
@@ -413,9 +558,7 @@ int main() {
 
 
     // 19. Verify LUT produces the same squared distance
-    std::vector<std::vector<std::size_t>> test_codes = {
-        zero_code
-    };
+    image_search::PqCodes test_codes(1, static_cast<std::size_t>(M), 1);
 
     std::vector<std::size_t> test_candidates = {0};
 

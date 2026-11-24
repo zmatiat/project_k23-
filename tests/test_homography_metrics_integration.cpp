@@ -247,6 +247,19 @@ int main(int argc, char** argv) {
         check(accurate_rate >= 0 && accurate_rate <= valid_rate, "Accuracy exceeds validity");
         check(std::isfinite(std::stod(metrics.at("MeanCornerErrorPx"))), "Invalid mean error");
 
+        // Exercise IVFPQ through main: five 4D BoVW vectors become just three
+        // bytes (N=5, M=2, nbits=2), with no raw BoVW database left in memory.
+        const auto packed = run_verify(executable, root, split, "packed_ivfpq",
+            {"-ivfpq", "-kclusters", "2", "-nprobe", "2", "-M", "2", "-nbits", "2"});
+        check(packed.console.find("IVFPQ raw BoVW payload bytes: 160\n") != std::string::npos,
+              "Wrong original BoVW size");
+        check(packed.console.find("IVFPQ packed code bytes: 3\n") != std::string::npos,
+              "IVFPQ codes were not bit-packed");
+        check(packed.console.find("IVFPQ retained raw BoVW vectors: 0\n") != std::string::npos,
+              "Raw BoVW vectors were retained");
+        check(packed.fields.at("Candidates") == "5", "Compressed index lost candidates");
+        check(packed.fields.at("HomographyPairs") == "5", "IVFPQ verification is not connected");
+
         // Changing only GT must not alter matches, inliers, ranks or Recall/AP.
         for (int number = 2; number <= 6; ++number) {
             const auto path = evaluation / ("H_1_" + std::to_string(number));
