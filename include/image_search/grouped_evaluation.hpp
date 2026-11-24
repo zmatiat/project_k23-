@@ -4,6 +4,7 @@
 #include <cstddef>
 #include <optional>
 #include <string_view>
+#include <ostream>
 
 namespace image_search {
 
@@ -69,5 +70,10 @@ void accumulate_query_metrics(EvaluationGroupTotals& group,
 // Empty groups have no mean, allowing the output stage to report NA.
 std::optional<QueryRetrievalMetrics> mean_retrieval_metrics(
     const RetrievalMetricTotals& totals, std::size_t query_count);
+
+// Prefix every field with the group name so global output fields are preserved.
+// Undefined means/rates for empty groups are written as NA.
+void write_group_summary(std::ostream& out, std::string_view group_name,
+                         const EvaluationGroupTotals& group);
 
 } // namespace image_search

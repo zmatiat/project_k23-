@@ -4,6 +4,7 @@
 #include <iostream>
 #include <limits>
 #include <stdexcept>
+#include <sstream>
 
 namespace {
 
@@ -94,6 +95,24 @@ int main() {
         check(illumination.query_count == 2, "Rejected query changed the count");
         close(illumination.before.recall5_sum, 0.8);
         close(illumination.candidate_time_ms_sum, 3);
+
+        std::ostringstream report;
+        write_group_summary(report, "Illumination", illumination);
+        write_group_summary(report, "Viewpoint", viewpoint);
+        const auto text = report.str();
+        check(text.find("Illumination-QueryCount: 2\n") != std::string::npos, "Missing group count");
+        check(text.find("Illumination-MeanBeforeRecall@5: 0.4\n") != std::string::npos, "Wrong output mean");
+        check(text.find("Illumination-MeanMatchesMAP@10: 0.45\n") != std::string::npos, "Missing Matches mean");
+        check(text.find("Illumination-AverageTotalTimeMs: 6\n") != std::string::npos, "Matching time was double counted");
+        check(text.find("Illumination-HomographyPairs: 10\n") != std::string::npos, "Wrong pair denominator");
+        check(text.find("Viewpoint-MeanCornerErrorPx: NA\n") != std::string::npos, "Failed estimates produced zero error");
+        std::ostringstream empty_report;
+        write_group_summary(empty_report, "Viewpoint", EvaluationGroupTotals{});
+        const auto empty_text = empty_report.str();
+        check(empty_text.find("Viewpoint-QueryCount: 0\n") != std::string::npos, "Empty group count wrong");
+        check(empty_text.find("Viewpoint-MeanAfterMAP@10: NA\n") != std::string::npos, "Empty mean must be NA");
+        check(empty_text.find("Viewpoint-AverageTotalTimeMs: NA\n") != std::string::npos, "Empty time must be NA");
+        check(empty_text.find("Viewpoint-ValidHomographyRate: NA\n") != std::string::npos, "Empty rate must be NA");
 
         std::cout << "Grouped evaluation tests passed\n";
         return 0;

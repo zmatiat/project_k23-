@@ -27,6 +27,7 @@
 #include "image_search/ransac.hpp"
 #include "image_search/reranking.hpp"
 #include "image_search/homography_evaluation.hpp"
+#include "image_search/grouped_evaluation.hpp"
 
 int main(int argc, char* argv[]) try {
     int D = 0;
@@ -462,10 +463,13 @@ int main(int argc, char* argv[]) try {
     int query_count = 0;
     int queries_with_fewer_than_C = 0;
     image_search::HomographyMetrics homography_metrics;
+    image_search::GroupedEvaluationTotals grouped_metrics;
 
     // for every query sequence in the evaluation set
     for (const auto* query_sequence : evaluation_sequences) {
-        
+        auto& query_group = image_search::select_evaluation_group(
+            grouped_metrics, query_sequence->name);
+
         // Load or extract once, outside retrieval/verification timing. The same
         // query_features will also be used to match the retrieved candidates.
         auto query_entry = feature_store.get(query_sequence->images[0],
@@ -485,7 +489,7 @@ int main(int argc, char* argv[]) try {
         }
 
         // time the search
-        auto start = std::chrono::high_resolution_clock::now();
+        auto start = std::chrono::steady_clock::now();
         
         std::vector<std::size_t> ranked_indices; // Collect up to C candidates.
 
@@ -510,7 +514,7 @@ int main(int argc, char* argv[]) try {
             for (const auto& r : results) ranked_indices.push_back(r.index);
         }
 
-        auto end = std::chrono::high_resolution_clock::now();
+        auto end = std::chrono::steady_clock::now();
         std::chrono::duration<double, std::milli> elapsed = end - start;
         total_time_ms += elapsed.count();
 
@@ -574,6 +578,7 @@ int main(int argc, char* argv[]) try {
                 });
             if (candidate == matched_candidates.end() || !candidate->verification.success) {
                 homography_metrics.add_pair(std::nullopt);
+                query_group.homography.add_pair(std::nullopt);
                 continue;
             }
             const auto gt_path = query_sequence->images[0].parent_path() /
@@ -583,9 +588,11 @@ int main(int argc, char* argv[]) try {
             if (!ground_truth) {
                 throw std::runtime_error("Missing or invalid HPatches ground truth: " + gt_filename);
             }
-            homography_metrics.add_pair(image_search::evaluate_homography(
+            const auto corner_error = image_search::evaluate_homography(
                 candidate->verification.H, candidate->verification.inliers_count,
-                *ground_truth, query_entry.image_size));
+                *ground_truth, query_entry.image_size);
+            homography_metrics.add_pair(corner_error);
+            query_group.homography.add_pair(corner_error);
         }
 
         // Evaluation needs database indices, not positions in the Top-C list.
@@ -639,6 +646,16 @@ int main(int argc, char* argv[]) try {
         total_after_recall10 += after_r10;
         total_after_ap10 += after_ap10;
         query_count++;
+
+        // Reuse the already computed results; grouping requires no additional
+        // retrieval, matching, RANSAC or access to ground truth.
+        image_search::accumulate_query_metrics(query_group, {
+            {r5, r10, ap10},
+            {matches_r5, matches_r10, matches_ap10},
+            {after_r5, after_r10, after_ap10},
+            elapsed.count(), matching_time_ms, verification_time_ms,
+            ranked_indices.size() < static_cast<std::size_t>(C)
+        });
 
         // prepare the IDs for the output
         std::vector<std::string> ranked_ids;
@@ -737,6 +754,8 @@ int main(int argc, char* argv[]) try {
     image_search::write_homography_summary(out_file, homography_metrics.relevant_pairs(),
         homography_metrics.valid_rate(), homography_metrics.accurate_rate_5px(),
         homography_metrics.mean_corner_error());
+    image_search::write_group_summary(out_file, "Illumination", grouped_metrics.illumination);
+    image_search::write_group_summary(out_file, "Viewpoint", grouped_metrics.viewpoint);
     out_file.close();
 
     std::cout << "\n========================================\n";
@@ -752,6 +771,8 @@ int main(int argc, char* argv[]) try {
     image_search::write_homography_summary(std::cout, homography_metrics.relevant_pairs(),
         homography_metrics.valid_rate(), homography_metrics.accurate_rate_5px(),
         homography_metrics.mean_corner_error());
+    image_search::write_group_summary(std::cout, "Illumination", grouped_metrics.illumination);
+    image_search::write_group_summary(std::cout, "Viewpoint", grouped_metrics.viewpoint);
     std::cout << "SIFT cache hits: " << feature_store.cache_hits() << '\n';
     std::cout << "SIFT extractions: " << feature_store.extractions() << '\n';
     std::cout << "Queries with fewer than " << C << " candidates: " << queries_with_fewer_than_C << " / " << query_count << '\n';

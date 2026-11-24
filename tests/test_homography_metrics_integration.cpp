@@ -1,4 +1,5 @@
 #include <array>
+#include <algorithm>
 #include <cerrno>
 #include <chrono>
 #include <cmath>
@@ -90,7 +91,80 @@ struct RunResult {
     std::string console;
     std::string errors;
     std::map<std::string, std::string> fields;
+    std::vector<std::map<std::string, std::string>> queries;
 };
+
+void check_grouped_results(const RunResult& result) {
+    const auto& fields = result.fields;
+    const auto near = [](double actual, double expected, const std::string& name) {
+        check(std::abs(actual - expected) <= 1e-5 * std::max(1.0, std::abs(expected)),
+              "Wrong grouped result: " + name);
+    };
+    for (const std::string group : {"Illumination", "Viewpoint"}) {
+        const std::string prefix = group + "-";
+        std::vector<const std::map<std::string, std::string>*> queries;
+        for (const auto& query : result.queries) {
+            const bool illumination = query.at("Query").starts_with("i_");
+            if (illumination == (group == "Illumination")) queries.push_back(&query);
+        }
+        check(std::stoul(fields.at(prefix + "QueryCount")) == queries.size(), "Wrong group query count");
+        check(std::stoul(fields.at(prefix + "HomographyPairs")) == 5 * queries.size(), "Wrong group homography denominator");
+        std::size_t short_queries = 0;
+        for (const auto* query : queries) {
+            if (std::stoul(query->at("Candidates")) < 20) ++short_queries;
+        }
+        check(std::stoul(fields.at(prefix + "QueriesWithFewerThanC")) == short_queries,
+              "Wrong group short-list count");
+        for (const std::string stage : {"Before", "Matches", "After"}) {
+            for (const std::string metric : {"Recall@5", "Recall@10", "AP@10"}) {
+                const std::string summary_metric = metric == "AP@10" ? "MAP@10" : metric;
+                const std::string key = prefix + "Mean" + stage + summary_metric;
+                if (queries.empty()) {
+                    check(fields.at(key) == "NA", "Empty group mean must be NA");
+                } else {
+                    double sum = 0;
+                    for (const auto* query : queries) sum += std::stod(query->at(stage + "-" + metric));
+                    near(std::stod(fields.at(key)), sum / queries.size(), key);
+                }
+            }
+        }
+        if (queries.empty()) {
+            check(fields.at(prefix + "AverageTotalTimeMs") == "NA", "Empty group time must be NA");
+            check(fields.at(prefix + "ValidHomographyRate") == "NA", "Empty group rate must be NA");
+            check(fields.at(prefix + "MeanCornerErrorPx") == "NA", "Empty group error must be NA");
+        } else {
+            const double candidate = std::stod(fields.at(prefix + "AverageCandidateTimeMs"));
+            const double matching = std::stod(fields.at(prefix + "AverageMatchingTimeMs"));
+            const double verification = std::stod(fields.at(prefix + "AverageVerificationTimeMs"));
+            near(std::stod(fields.at(prefix + "AverageTotalTimeMs")), candidate + verification, "group time sum");
+            check(matching <= verification + 1e-5, "Matching exceeds verification time");
+        }
+    }
+    const double pairs = std::stod(fields.at("HomographyPairs"));
+    double valid_pairs = 0, accurate_pairs = 0, error_sum = 0;
+    for (const std::string group : {"Illumination", "Viewpoint"}) {
+        const std::string prefix = group + "-";
+        const double count = std::stod(fields.at(prefix + "HomographyPairs"));
+        if (!count) continue;
+        const double valid = std::round(std::stod(fields.at(prefix + "ValidHomographyRate")) * count);
+        valid_pairs += valid;
+        accurate_pairs += std::round(std::stod(fields.at(prefix + "AccurateHomographyRate5px")) * count);
+        if (valid) error_sum += valid * std::stod(fields.at(prefix + "MeanCornerErrorPx"));
+    }
+    near(std::stod(fields.at("ValidHomographyRate")), valid_pairs / pairs, "global validity");
+    near(std::stod(fields.at("AccurateHomographyRate5px")), accurate_pairs / pairs, "global accuracy");
+    if (valid_pairs) near(std::stod(fields.at("MeanCornerErrorPx")), error_sum / valid_pairs, "global corner error");
+    else check(fields.at("MeanCornerErrorPx") == "NA", "Failed global mean must be NA");
+
+    for (const std::string time : {"AverageCandidateTimeMs", "AverageVerificationTimeMs", "AverageTotalTimeMs"}) {
+        double sum = 0;
+        for (const std::string group : {"Illumination", "Viewpoint"}) {
+            const double count = std::stod(fields.at(group + "-QueryCount"));
+            if (count) sum += count * std::stod(fields.at(group + "-" + time));
+        }
+        near(std::stod(fields.at(time)), sum / result.queries.size(), time);
+    }
+}
 
 RunResult run_verify(const fs::path& executable, const fs::path& root,
                      const fs::path& split, const std::string& label,
@@ -106,7 +180,7 @@ RunResult run_verify(const fs::path& executable, const fs::path& root,
     };
     arguments.insert(arguments.end(), extra.begin(), extra.end());
     const int code = run_process(arguments, console, errors);
-    RunResult result{read_text(console), read_text(errors), {}};
+    RunResult result{read_text(console), read_text(errors), {}, {}};
     check(code == (expect_success ? 0 : 1),
           label + ": unexpected verify exit status\n" + result.errors);
     if (expect_success) {
@@ -116,9 +190,14 @@ RunResult run_verify(const fs::path& executable, const fs::path& root,
         while (std::getline(input, line)) {
             const auto separator = line.find(": ");
             if (separator != std::string::npos) {
-                result.fields[line.substr(0, separator)] = line.substr(separator + 2);
+                const std::string key = line.substr(0, separator);
+                const std::string value = line.substr(separator + 2);
+                result.fields[key] = value;
+                if (key == "Query") result.queries.emplace_back();
+                if (!result.queries.empty()) result.queries.back()[key] = value;
             }
         }
+        check_grouped_results(result);
     }
     return result;
 }
@@ -218,7 +297,7 @@ int main(int argc, char** argv) {
         std::ofstream copies(copies_split);
         copies << "v_bird train\n";
         for (int index = 0; index < 3; ++index) {
-            const std::string name = "i_copy_" + std::to_string(index);
+            const std::string name = index == 2 ? "v_copy_2" : "i_copy_" + std::to_string(index);
             const auto sequence = hp / name;
             fs::create_directory(sequence);
             for (int number = 1; number <= 6; ++number) {

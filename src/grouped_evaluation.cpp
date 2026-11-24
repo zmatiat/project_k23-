@@ -70,4 +70,45 @@ std::optional<QueryRetrievalMetrics> mean_retrieval_metrics(
                                  totals.ap10_sum / count};
 }
 
+void write_group_summary(std::ostream& out, std::string_view group_name,
+                         const EvaluationGroupTotals& group) {
+    const std::string prefix = std::string(group_name) + "-";
+    const auto write_value = [&](const std::string& name, std::optional<double> value) {
+        out << prefix << name << ": ";
+        if (value) out << *value;
+        else out << "NA";
+        out << '\n';
+    };
+    out << prefix << "QueryCount: " << group.query_count << '\n'
+        << prefix << "QueriesWithFewerThanC: " << group.queries_with_fewer_than_C << '\n';
+
+    const auto write_ranking = [&](const std::string& stage, const RetrievalMetricTotals& totals) {
+        const auto mean = mean_retrieval_metrics(totals, group.query_count);
+        write_value("Mean" + stage + "Recall@5", mean ? std::optional<double>(mean->recall5) : std::nullopt);
+        write_value("Mean" + stage + "Recall@10", mean ? std::optional<double>(mean->recall10) : std::nullopt);
+        write_value("Mean" + stage + "MAP@10", mean ? std::optional<double>(mean->ap10) : std::nullopt);
+    };
+    write_ranking("Before", group.before);
+    write_ranking("Matches", group.matches);
+    write_ranking("After", group.after);
+
+    const auto mean_time = [&](double sum) -> std::optional<double> {
+        if (!group.query_count) return std::nullopt;
+        return sum / static_cast<double>(group.query_count);
+    };
+    write_value("AverageCandidateTimeMs", mean_time(group.candidate_time_ms_sum));
+    write_value("AverageMatchingTimeMs", mean_time(group.matching_time_ms_sum));
+    write_value("AverageVerificationTimeMs", mean_time(group.verification_time_ms_sum));
+    write_value("AverageTotalTimeMs", mean_time(
+        group.candidate_time_ms_sum + group.verification_time_ms_sum));
+
+    out << prefix << "HomographyPairs: " << group.homography.relevant_pairs() << '\n';
+    const bool has_pairs = group.homography.relevant_pairs() != 0;
+    write_value("ValidHomographyRate", has_pairs
+        ? std::optional<double>(group.homography.valid_rate()) : std::nullopt);
+    write_value("AccurateHomographyRate5px", has_pairs
+        ? std::optional<double>(group.homography.accurate_rate_5px()) : std::nullopt);
+    write_value("MeanCornerErrorPx", group.homography.mean_corner_error());
+}
+
 } // namespace image_search
