@@ -34,6 +34,7 @@ add_executable(verify
     src/ivfpq.cpp
     src/reranking.cpp
     src/homography_evaluation.cpp
+    src/grouped_evaluation.cpp
     
     #Here i will add more cpp files after creating them 
 )
@@ -285,3 +286,11 @@ add_executable(test_homography_metrics_integration
     tests/test_homography_metrics_integration.cpp
 )
 add_dependencies(test_homography_metrics_integration verify)
+
+add_executable(test_grouped_evaluation
+    tests/test_grouped_evaluation.cpp
+    src/grouped_evaluation.cpp
+    src/homography_evaluation.cpp
+)
+target_include_directories(test_grouped_evaluation PRIVATE include)
+target_link_libraries(test_grouped_evaluation PRIVATE ${OpenCV_LIBS} Eigen3::Eigen)

@@ -197,6 +197,7 @@ make -j2
 `Before-Rank-*` και `After-Rank-*`, καθώς και:
 
 - `Before-Recall@5`, `Before-Recall@10`, `Before-AP@10`
+- `Matches-Rank-*`, `Matches-Count-*`, `Matches-Recall@5`, `Matches-Recall@10`, `Matches-AP@10`
 - `After-Recall@5`, `After-Recall@10`, `After-AP@10`
 
 Οι μετρικές χρησιμοποιούν τους ίδιους πέντε σχετικούς στόχους, ακόμη κι
@@ -204,7 +205,7 @@ make -j2
 μόνο τη σειρά των υποψηφίων που ανακτήθηκαν.
 
 Στο τέλος γράφονται `MeanBeforeRecall@5`, `MeanBeforeRecall@10`,
-`MeanBeforeMAP@10` και τα αντίστοιχα `MeanAfter*`, μαζί με
+`MeanBeforeMAP@10` και τα αντίστοιχα `MeanMatches*` / `MeanAfter*`, μαζί με
 `AverageCandidateTimeMs`, `AverageVerificationTimeMs` και `AverageTotalTimeMs`.
 Το verification περιλαμβάνει matching, RANSAC και reranking. Δεν περιλαμβάνει
 φόρτωση εικόνων/χαρακτηριστικών, κατασκευή BoVW/ευρετηρίων ή αξιολόγηση.
@@ -226,6 +227,18 @@ make -j2
 ως αποτυχίες στα rates και δεν προσθέτουν μηδέν στον μέσο corner error.
 Αν λείπει ή είναι μη έγκυρο ένα απαιτούμενο ground-truth αρχείο,
 το πρόγραμμα τερματίζει με σαφές μήνυμα σφάλματος δεδομένων.
+
+Η ίδια εκτέλεση περιλαμβάνει επίσης χωριστές συνόψεις για illumination
+(`i_` queries) και viewpoint (`v_` queries). Τα πεδία έχουν πρόθεμα
+`Illumination-` ή `Viewpoint-`, π.χ. `Illumination-QueryCount`,
+`Illumination-MeanMatchesMAP@10`, `Viewpoint-AverageVerificationTimeMs` και
+`Viewpoint-ValidHomographyRate`. Οι γενικές μετρικές παραμένουν διαθέσιμες.
+
+Κάθε ομάδα χρησιμοποιεί το δικό της πλήθος queries για τους μέσους όρους
+και `5 × queries της ομάδας` για τα homography rates. Ο μέσος corner error
+υπολογίζεται μόνο από τις έγκυρες εκτιμήσεις της ομάδας. Άδεια ομάδα έχει
+μηδενικά counts και `NA` για μέσους όρους/rates. Ο συνολικός χρόνος είναι
+candidate + verification, χωρίς δεύτερη προσθήκη του matching.
 
 ## Αποθήκευση SIFT χαρακτηριστικών
 
@@ -323,6 +336,15 @@ cmake --build build --target test_homography_metrics_integration test_homography
 ./build/test_homography_evaluation
 ./build/test_output
 ./build/test_homography_metrics_integration --hp /path/to/hpatches
+```
+
+Τα grouped metrics έχουν επιπλέον unit tests. Το integration test ελέγχει
+και άνισα μεγέθη ομάδων, άδειες ομάδες, χωριστούς παρονομαστές και ότι
+οι σταθμισμένες μετρικές/χρόνοι των ομάδων συμφωνούν με τα συνολικά:
+
+```bash
+cmake --build build --target test_grouped_evaluation -j2
+./build/test_grouped_evaluation
 ```
 
 Τα υπόλοιπα test executables δημιουργούνται επίσης στον φάκελο `build/`
