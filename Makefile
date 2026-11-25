@@ -32,7 +32,8 @@ src/ivfflat.cpp \
 src/ivfpq.cpp \
 src/reranking.cpp \
 src/homography_evaluation.cpp \
-src/grouped_evaluation.cpp
+src/grouped_evaluation.cpp \
+src/index_cache.cpp
 
 OBJ = $(SRC:.cpp=.o)
 

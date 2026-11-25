@@ -7,6 +7,7 @@
 #include "image_search/ranking.hpp"
 
 namespace image_search {
+    namespace index_io { class Writer; class Reader; }
     using PqCode = std::vector<std::uint8_t>;
 
     // All N*M centroid indices share one packed byte buffer. In particular,
@@ -25,6 +26,11 @@ namespace image_search {
         void set(std::size_t index, std::size_t subquantizer, std::size_t value);
         // Unpack one row for diagnostics/tests; search reads packed codes directly.
         PqCode code(std::size_t index) const;
+
+        // Preserve the packed representation when writing an index cache.
+        void save(index_io::Writer& writer) const;
+        static PqCodes load(index_io::Reader& reader, std::size_t count,
+                            std::size_t subquantizers, int nbits);
 
     private:
         std::size_t bit_offset(std::size_t index, std::size_t subquantizer) const;

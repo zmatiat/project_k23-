@@ -28,6 +28,7 @@
 #include "image_search/reranking.hpp"
 #include "image_search/homography_evaluation.hpp"
 #include "image_search/grouped_evaluation.hpp"
+#include "image_search/index_cache.hpp"
 
 int main(int argc, char* argv[]) try {
     int D = 0;
@@ -59,6 +60,7 @@ int main(int argc, char* argv[]) try {
     std::string o;
     std::string split;
     std::string cache_directory;
+    std::string index_cache_directory;
 
     for (int i = 1; i < argc; ++i) {
         std::string arg = argv[i];
@@ -120,6 +122,13 @@ int main(int argc, char* argv[]) try {
                 return 1;
             }
             cache_directory = argv[++i];
+        }else if (arg == "-index-cache") {
+            if (i + 1 >= argc || std::string(argv[i + 1]).empty() ||
+                std::string(argv[i + 1]).starts_with("-")) {
+                std::cerr << "Error: -index-cache requires a directory path.\n";
+                return 1;
+            }
+            index_cache_directory = argv[++i];
         }else if (arg == "-C" || arg == "-rho" || arg == "-tau" || arg == "-T" || arg == "-p" || arg == "-adaptive") {
             if (i + 1 >= argc) {
                 std::cerr << "Error: Missing value for " << arg << ".\n";
@@ -331,99 +340,103 @@ int main(int argc, char* argv[]) try {
 
     std::cout << "Database images: " << database_vectors.size() << '\n';
 
-    // Build LSH index once for the entire database
-    std::unique_ptr<image_search::LSH> lsh_index;
+    // Index loading/building is preprocessing, outside the query timers.
+    image_search::IndexCacheConfig index_config{
+        method, static_cast<unsigned>(seed), k, L, w, kproj, kclusters, M, nbits
+    };
+    image_search::CachedIndex search_index;
+    bool index_cache_hit = false;
+    std::string index_key;
+    std::filesystem::path index_cache_file;
+    if (!index_cache_directory.empty() && method != "exact") {
+        std::vector<std::string> database_ids;
+        database_ids.reserve(database_paths.size());
+        for (const auto& path : database_paths) {
+            database_ids.push_back(path.extension() == ".ppm"
+                ? hpatches_id(path) : "mirflickr/" + path.filename().string());
+        }
+        index_key = image_search::index_cache_key(index_config, centers, database_ids, database_vectors);
+        index_cache_file = std::filesystem::path(index_cache_directory) / (method + "-" + index_key + ".idx");
+        auto restored = image_search::load_index_cache(index_cache_file, index_key, index_config,
+            database_vectors.size(), static_cast<std::size_t>(centers.rows));
+        if (restored) {
+            search_index = std::move(*restored);
+            index_cache_hit = true;
+        }
+        std::cout << "Index cache: " << (index_cache_hit ? "hit" : "miss") << '\n';
+        std::cout << "Index cache file: " << index_cache_file.string() << '\n';
+    } else {
+        std::cout << "Index cache: " << (method == "exact" ? "not applicable (exact)" : "disabled") << '\n';
+    }
+    auto& lsh_index = search_index.lsh;
+    auto& hypercube_index = search_index.hypercube;
+    auto& ivf_centers = search_index.ivf_centers;
+    auto& ivf_lists = search_index.inverted_lists;
+    auto& ivfpq_codebooks = search_index.pq_codebooks;
+    auto& ivfpq_database_codes = search_index.pq_codes;
 
     if (method == "lsh") {
-        if (database_vectors.empty() || k <= 0 || L <= 0 || w <= 0.0) {
+        if (database_vectors.empty() || k <= 0 || L <= 0 || !std::isfinite(w) || w <= 0.0) {
             std::cerr << "Error: Invalid LSH parameters.\n";
             return 1;
         }
-
-        int dims = static_cast<int>(database_vectors[0].size());
-        int num_vectors = static_cast<int>(database_vectors.size());
-
-        lsh_index = std::make_unique<image_search::LSH>(k, L, w, dims, num_vectors, static_cast<unsigned int>(seed));
-
-        lsh_index->build(database_vectors);
-        std::cout << "LSH index built successfully.\n";
+        if (!index_cache_hit) {
+            int dims = static_cast<int>(database_vectors[0].size());
+            int num_vectors = static_cast<int>(database_vectors.size());
+            lsh_index = std::make_unique<image_search::LSH>(k, L, w, dims, num_vectors, static_cast<unsigned int>(seed));
+            lsh_index->build(database_vectors);
+            std::cout << "LSH index built successfully.\n";
+        }
     }
 
-    // Build Hypercube index once for the entire database
-    std::unique_ptr<image_search::Hypercube> hypercube_index;
-
     if (method == "hypercube") {
-        if (database_vectors.empty() || kproj <= 0 || w <= 0.0 || M <= 0 || probes <= 0) {
+        if (database_vectors.empty() || kproj <= 0 || kproj >= 31 || !std::isfinite(w) || w <= 0.0 || M <= 0 || probes <= 0) {
             std::cerr << "Error: Invalid Hypercube parameters.\n";
             return 1;
         }
-
-        int dims = static_cast<int>(database_vectors[0].size());
-        hypercube_index = std::make_unique<image_search::Hypercube>(kproj, w, dims, static_cast<unsigned int>(seed));
-        hypercube_index->build(database_vectors);
-
-        std::cout << "Hypercube index built successfully.\n";
+        if (!index_cache_hit) {
+            int dims = static_cast<int>(database_vectors[0].size());
+            hypercube_index = std::make_unique<image_search::Hypercube>(kproj, w, dims, static_cast<unsigned int>(seed));
+            hypercube_index->build(database_vectors);
+            std::cout << "Hypercube index built successfully.\n";
+        }
     }
-
-    // Build IVFFlat index once for the entire database
-    cv::Mat ivf_centers;
-    std::vector<std::vector<std::size_t>> ivf_lists;
 
     if (method == "ivfflat") {
         if (database_vectors.empty() || kclusters <= 0 || kclusters > static_cast<int>(database_vectors.size()) || nprobe <= 0 || nprobe > kclusters) {
             std::cerr << "Error: Invalid IVFFlat parameters.\n";
             return 1;
         }
-
-        // Train IVFFlat clusters centers
-        ivf_centers = image_search::build_ivfflat_centers(database_vectors, kclusters, static_cast<unsigned int>(seed));
-
-        // Assign database vectors to inverted lists
-        ivf_lists = image_search::build_inverted_lists(database_vectors, ivf_centers);
-
-        std::cout << "IVFFlat index built successfully.\n";
+        if (!index_cache_hit) {
+            ivf_centers = image_search::build_ivfflat_centers(database_vectors, kclusters, static_cast<unsigned int>(seed));
+            ivf_lists = image_search::build_inverted_lists(database_vectors, ivf_centers);
+            std::cout << "IVFFlat index built successfully.\n";
+        }
         std::cout << "IVFFlat clusters: " << ivf_centers.rows << '\n';
     }
-
-    // Build IVFPQ index once for the entire database
-    std::vector<cv::Mat> ivfpq_codebooks;
-    image_search::PqCodes ivfpq_database_codes;
 
     if (method == "ivfpq") {
         if (database_vectors.empty() || database_vectors[0].empty() || kclusters <= 0 || kclusters > static_cast<int>(database_vectors.size()) || nprobe <= 0 || nprobe > kclusters || M <= 0 || database_vectors[0].size() % M != 0 || nbits <= 0 || nbits > 8) {
             std::cerr << "Error: Invalid IVFPQ parameters.\n";
             return 1;
         }
-
-        int codebook_size = 1 << nbits; 
-
+        const int codebook_size = 1 << nbits;
         if (codebook_size > static_cast<int>(database_vectors.size())) {
             std::cerr << "Error: PQ codebook size exceeds database size.\n";
             return 1;
         }
-
-        // Build IVFPQ  clusters
-        ivf_centers = image_search::build_ivfflat_centers(database_vectors, kclusters, static_cast<unsigned int>(seed));
-
-        // Build inverted lists
-        ivf_lists = image_search::build_inverted_lists(database_vectors, ivf_centers);
-
         const auto raw_bovw_bytes = database_vectors.size() * database_vectors[0].size() * sizeof(double);
-
-        // Reuse the BoVW buffer for residuals, rather than retaining the raw
-        // database alongside its compressed index. IDs and SIFT stay available
-        // for geometric verification; IVFPQ retrieval only needs packed codes.
-        auto residuals = image_search::build_ivfpq_residuals(std::move(database_vectors), ivf_centers, ivf_lists);
+        if (!index_cache_hit) {
+            ivf_centers = image_search::build_ivfflat_centers(database_vectors, kclusters, static_cast<unsigned int>(seed));
+            ivf_lists = image_search::build_inverted_lists(database_vectors, ivf_centers);
+            // Reuse the raw BoVW buffer for residuals; train one subspace at a time.
+            auto residuals = image_search::build_ivfpq_residuals(std::move(database_vectors), ivf_centers, ivf_lists);
+            ivfpq_codebooks = image_search::train_pq_codebooks(residuals, M, codebook_size, static_cast<unsigned int>(seed));
+            ivfpq_database_codes = image_search::encode_pq_database(residuals, ivfpq_codebooks, nbits);
+            std::cout << "IVFPQ index built successfully.\n";
+        }
+        // Release raw vectors on cache hits as well, preserving PQ memory savings.
         std::vector<std::vector<double>>().swap(database_vectors);
-
-        // Train one subspace at a time to avoid a second full residual copy.
-        ivfpq_codebooks = image_search::train_pq_codebooks(residuals, M, codebook_size, static_cast<unsigned int>(seed));
-
-        // Store exactly nbits per centroid index, including for nbits < 8.
-        ivfpq_database_codes = image_search::encode_pq_database(residuals, ivfpq_codebooks, nbits);
-        std::vector<std::vector<double>>().swap(residuals);
-
-        std::cout << "IVFPQ index built successfully.\n";
         std::cout << "IVFPQ clusters: " << ivf_centers.rows << '\n';
         std::cout << "PQ  subspaces: " << M << '\n';
         std::cout << "PQ codebook size: " << codebook_size << '\n';
@@ -433,7 +446,10 @@ int main(int argc, char* argv[]) try {
         std::cout << "IVFPQ retained raw BoVW vectors: " << database_vectors.size() << '\n';
     }
 
-        
+    if (!index_cache_file.empty() && !index_cache_hit) {
+        image_search::save_index_cache(index_cache_file, index_key, index_config,
+            database_paths.size(), static_cast<std::size_t>(centers.rows), search_index);
+    }
 
     // open output file
     std::ofstream out_file(o);

@@ -35,6 +35,7 @@ add_executable(verify
     src/reranking.cpp
     src/homography_evaluation.cpp
     src/grouped_evaluation.cpp
+    src/index_cache.cpp
     
     #Here i will add more cpp files after creating them 
 )
@@ -294,3 +295,17 @@ add_executable(test_grouped_evaluation
 )
 target_include_directories(test_grouped_evaluation PRIVATE include)
 target_link_libraries(test_grouped_evaluation PRIVATE ${OpenCV_LIBS} Eigen3::Eigen)
+
+add_executable(test_index_cache
+    tests/test_index_cache.cpp
+    src/index_cache.cpp
+    src/lsh.cpp
+    src/hypercube.cpp
+    src/ivfflat.cpp
+    src/ivfpq.cpp
+    src/kmeans.cpp
+    src/ranking.cpp
+    src/distance.cpp
+)
+target_include_directories(test_index_cache PRIVATE include)
+target_link_libraries(test_index_cache PRIVATE ${OpenCV_LIBS} OpenMP::OpenMP_CXX)
