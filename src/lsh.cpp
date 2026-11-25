@@ -1,12 +1,27 @@
 #include "image_search/lsh.hpp"
 #include "image_search/distance.hpp"
 #include "image_search/ranking.hpp"
+#include "image_search/index_io.hpp"
 #include <cmath>
 #include <stdexcept>
 #include <algorithm>
 #include <cstdint>
+#include <limits>
+#include <locale>
+#include <sstream>
 
 namespace image_search {
+
+namespace {
+void require_lsh(bool condition) {
+    if (!condition) throw std::runtime_error("Invalid LSH index cache");
+}
+
+std::uint64_t bounded_product(std::uint64_t a, std::uint64_t b, std::uint64_t limit) {
+    require_lsh(a == 0 || b <= limit / a);
+    return a * b;
+}
+} // namespace
 
 LSH::LSH(int k, int L, double w, int dims, int num_vectors, unsigned int seed)
     : k_(k), L_(L), w_(w), dims_(dims), rng_(seed) { 
@@ -74,6 +89,94 @@ void LSH::build(const std::vector<std::vector<double>>& database) {
             tables_[i][hash_val].push_back(static_cast<int>(id));
         }
     }
+}
+
+void LSH::save(index_io::Writer& writer) const {
+    writer.u64(k_);
+    writer.u64(L_);
+    writer.real(w_);
+    writer.u64(dims_);
+    writer.u64(table_size_);
+    for (int table = 0; table < L_; ++table) {
+        for (int projection = 0; projection < k_; ++projection) {
+            for (double coefficient : a_[table][projection]) writer.real(coefficient);
+            writer.real(b_[table][projection]);
+            writer.i64(r_[table][projection]);
+        }
+    }
+    for (const auto& table : tables_) {
+        for (const auto& bucket : table) {
+            writer.u64(bucket.size());
+            for (int id : bucket) writer.u64(static_cast<std::uint64_t>(id));
+        }
+    }
+    std::ostringstream state;
+    state.imbue(std::locale::classic());
+    state << rng_;
+    writer.text(state.str());
+}
+
+std::unique_ptr<LSH> LSH::load(index_io::Reader& reader,
+    int k, int L, double w, int dims, std::size_t database_size) {
+    require_lsh(k > 0 && L > 0 && dims > 0 && std::isfinite(w) && w > 0 &&
+                database_size > 0 && database_size <= static_cast<std::size_t>(std::numeric_limits<int>::max()));
+    const int table_size = std::max(1, static_cast<int>(database_size) / 4);
+    require_lsh(reader.size(k) == static_cast<std::size_t>(k));
+    require_lsh(reader.size(L) == static_cast<std::size_t>(L));
+    require_lsh(reader.real() == w);
+    require_lsh(reader.size(dims) == static_cast<std::size_t>(dims));
+    require_lsh(reader.size(table_size) == static_cast<std::size_t>(table_size));
+
+    // Every projection coefficient and bucket needs at least one 8-byte field.
+    // Reject impossible layouts before allocating any nested vector arrays.
+    const auto fields = reader.remaining() / 8;
+    const auto projections = bounded_product(k, L, fields);
+    bounded_product(projections, static_cast<std::uint64_t>(dims) + 2, fields);
+    bounded_product(L, table_size, fields);
+    auto result = std::unique_ptr<LSH>(new LSH);
+    result->k_ = k;
+    result->L_ = L;
+    result->w_ = w;
+    result->dims_ = dims;
+    result->table_size_ = table_size;
+    result->a_.resize(L, std::vector<std::vector<double>>(k, std::vector<double>(dims)));
+    result->b_.resize(L, std::vector<double>(k));
+    result->r_.resize(L, std::vector<std::int64_t>(k));
+    for (int table = 0; table < L; ++table) {
+        for (int projection = 0; projection < k; ++projection) {
+            for (auto& coefficient : result->a_[table][projection]) coefficient = reader.real();
+            const double offset = reader.real();
+            require_lsh(offset >= 0 && offset <= w);
+            result->b_[table][projection] = offset;
+            const auto multiplier = reader.i64();
+            require_lsh(multiplier >= 1 && multiplier <= 1000000);
+            result->r_[table][projection] = multiplier;
+        }
+    }
+    result->tables_.resize(L, std::vector<std::vector<int>>(table_size));
+    for (auto& table : result->tables_) {
+        std::vector<bool> seen(database_size, false);
+        std::size_t assigned = 0;
+        for (auto& bucket : table) {
+            const auto count = reader.size(database_size - assigned);
+            require_lsh(count <= reader.remaining() / 8);
+            bucket.reserve(count);
+            for (std::size_t i = 0; i < count; ++i) {
+                const auto id = reader.size(database_size - 1);
+                require_lsh(!seen[id]);
+                seen[id] = true;
+                bucket.push_back(static_cast<int>(id));
+            }
+            assigned += count;
+        }
+        require_lsh(assigned == database_size);
+    }
+    std::istringstream state(reader.text());
+    state.imbue(std::locale::classic());
+    require_lsh(bool(state >> result->rng_));
+    state >> std::ws;
+    require_lsh(state.eof());
+    return result;
 }
 
 std::vector<std::pair<int, double>> LSH::search(const std::vector<double>& query, 

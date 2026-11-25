@@ -2,6 +2,7 @@
 #include <algorithm>
 #include <cerrno>
 #include <chrono>
+#include <cctype>
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
@@ -94,7 +95,7 @@ struct RunResult {
     std::vector<std::map<std::string, std::string>> queries;
 };
 
-void check_grouped_results(const RunResult& result) {
+void check_grouped_results(const RunResult& result, std::size_t candidate_limit) {
     const auto& fields = result.fields;
     const auto near = [](double actual, double expected, const std::string& name) {
         check(std::abs(actual - expected) <= 1e-5 * std::max(1.0, std::abs(expected)),
@@ -111,7 +112,7 @@ void check_grouped_results(const RunResult& result) {
         check(std::stoul(fields.at(prefix + "HomographyPairs")) == 5 * queries.size(), "Wrong group homography denominator");
         std::size_t short_queries = 0;
         for (const auto* query : queries) {
-            if (std::stoul(query->at("Candidates")) < 20) ++short_queries;
+            if (std::stoul(query->at("Candidates")) < candidate_limit) ++short_queries;
         }
         check(std::stoul(fields.at(prefix + "QueriesWithFewerThanC")) == short_queries,
               "Wrong group short-list count");
@@ -197,7 +198,11 @@ RunResult run_verify(const fs::path& executable, const fs::path& root,
                 if (!result.queries.empty()) result.queries.back()[key] = value;
             }
         }
-        check_grouped_results(result);
+        std::size_t candidate_limit = 20;
+        for (std::size_t i = 0; i + 1 < arguments.size(); ++i) {
+            if (arguments[i] == "-C") candidate_limit = std::stoul(arguments[i + 1]);
+        }
+        check_grouped_results(result, candidate_limit);
     }
     return result;
 }
@@ -207,6 +212,117 @@ void copy_images(const fs::path& source, const fs::path& destination) {
     for (int number = 1; number <= 6; ++number) {
         const std::string name = std::to_string(number) + ".ppm";
         fs::copy_file(source / name, destination / name);
+    }
+}
+
+void check_same_results(const RunResult& expected, const RunResult& actual,
+                        const std::string& label) {
+    // Cache loading is outside measured search/verification. The times may
+    // change, but all results of those computations must remain identical.
+    auto without_times = [](const std::map<std::string, std::string>& fields) {
+        std::map<std::string, std::string> values;
+        for (const auto& [key, value] : fields) {
+            if (key.find("Time") == std::string::npos) values.emplace(key, value);
+        }
+        return values;
+    };
+    check(without_times(expected.fields) == without_times(actual.fields),
+          label + ": loading the index changed ranking/evaluation output");
+    check(expected.queries.size() == actual.queries.size(), label + ": query count changed");
+    for (std::size_t i = 0; i < expected.queries.size(); ++i) {
+        check(without_times(expected.queries[i]) == without_times(actual.queries[i]),
+              label + ": loading the index changed per-query output");
+    }
+}
+
+void check_index_cache(const fs::path& executable, const fs::path& root,
+                       const fs::path& split, const RunResult& exact_reference) {
+    const auto exact = run_verify(executable, root, split, "exact_index_cache",
+        {"-exact", "-index-cache", (root / "exact_index_cache").string()});
+    check_same_results(exact_reference, exact, "exact index-cache option");
+
+    const auto missing_path = run_verify(executable, root, split, "index_cache_missing_path",
+        {"-exact", "-index-cache"}, false);
+    check(missing_path.errors.find("-index-cache") != std::string::npos,
+          "Missing index-cache path was not identified");
+    const auto next_flag = run_verify(executable, root, split, "index_cache_next_flag",
+        {"-exact", "-index-cache", "-tau", "3"}, false);
+    check(next_flag.errors.find("-index-cache") != std::string::npos,
+          "Index-cache path consumed the next CLI flag");
+
+    struct CacheCase {
+        std::string name;
+        std::vector<std::string> method;
+        std::vector<std::string> query_change;
+        std::vector<std::string> build_change;
+    };
+    const std::vector<CacheCase> cases{
+        {"lsh", {"-lsh", "-k", "2", "-L", "3", "-w", "0.5"},
+            {"-C", "10", "-rho", "0.6"}, {"-k", "3"}},
+        {"hypercube", {"-hypercube", "-kproj", "2", "-w", "0.5", "-M", "5", "-probes", "4"},
+            {"-C", "10", "-M", "3", "-probes", "2"}, {"-kproj", "3"}},
+        {"ivfflat", {"-ivfflat", "-kclusters", "2", "-nprobe", "2"},
+            {"-C", "10", "-nprobe", "1"}, {"-kclusters", "3"}},
+        {"ivfpq", {"-ivfpq", "-kclusters", "2", "-nprobe", "2", "-M", "2", "-nbits", "2"},
+            {"-C", "10", "-nprobe", "1", "-T", "50"}, {"-nbits", "1"}}
+    };
+    for (const auto& test : cases) {
+        const std::string label = "index_cache_" + test.name;
+        const auto cache_directory = root / label;
+        auto cached_arguments = test.method;
+        cached_arguments.insert(cached_arguments.end(), {"-index-cache", cache_directory.string()});
+
+        const auto reference = run_verify(executable, root, split, label + "_uncached", test.method);
+        const auto fresh = run_verify(executable, root, split, label + "_miss", cached_arguments);
+        check(fresh.console.find("Index cache: miss") != std::string::npos,
+              label + ": first execution did not build the index");
+        check_same_results(reference, fresh, label + " fresh");
+        const auto restored = run_verify(executable, root, split, label + "_hit", cached_arguments);
+        check(restored.console.find("Index cache: hit") != std::string::npos,
+              label + ": second execution did not load the index");
+        check_same_results(reference, restored, label + " restored");
+        const auto restored_again = run_verify(executable, root, split, label + "_hit_again", cached_arguments);
+        check(restored_again.console.find("Index cache: hit") != std::string::npos,
+              label + ": repeated query execution invalidated the index");
+        check_same_results(reference, restored_again, label + " restored again");
+
+        // Capture the base snapshot before a changed construction setting
+        // creates a second file. The snapshot must remain valid across queries.
+        std::vector<fs::path> snapshots;
+        for (const auto& entry : fs::recursive_directory_iterator(cache_directory)) {
+            if (entry.is_regular_file()) snapshots.push_back(entry.path());
+        }
+        check(snapshots.size() == 1, label + ": expected one complete index snapshot");
+
+        auto changed_query = cached_arguments;
+        changed_query.insert(changed_query.end(), test.query_change.begin(), test.query_change.end());
+        const auto query_cached = run_verify(executable, root, split, label + "_query_hit", changed_query);
+        check(query_cached.console.find("Index cache: hit") != std::string::npos,
+              label + ": query-only settings rebuilt the index");
+        auto changed_reference = test.method;
+        changed_reference.insert(changed_reference.end(), test.query_change.begin(), test.query_change.end());
+        const auto query_reference = run_verify(executable, root, split, label + "_query_uncached", changed_reference);
+        check_same_results(query_reference, query_cached, label + " changed query settings");
+
+        auto changed_build = cached_arguments;
+        changed_build.insert(changed_build.end(), test.build_change.begin(), test.build_change.end());
+        const auto rebuilt = run_verify(executable, root, split, label + "_build_miss", changed_build);
+        check(rebuilt.console.find("Index cache: miss") != std::string::npos,
+              label + ": changed construction settings reused an incompatible index");
+
+        // A damaged cache is a visible error, never silently treated as a hit
+        // or replaced by an unreported fresh index.
+        const auto contents = read_text(snapshots.front());
+        check(contents.size() > 16, label + ": index snapshot unexpectedly small");
+        std::ofstream damaged(snapshots.front(), std::ios::binary | std::ios::trunc);
+        damaged.write(contents.data(), static_cast<std::streamsize>(contents.size() / 2));
+        damaged.close();
+        const auto corrupt = run_verify(executable, root, split, label + "_corrupt", cached_arguments, false);
+        auto error = corrupt.errors;
+        std::transform(error.begin(), error.end(), error.begin(),
+            [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+        check(error.find("cache") != std::string::npos || error.find("index") != std::string::npos,
+              label + ": corruption did not produce a clear index-cache error");
     }
 }
 
@@ -259,6 +375,8 @@ int main(int argc, char** argv) {
               "Raw BoVW vectors were retained");
         check(packed.fields.at("Candidates") == "5", "Compressed index lost candidates");
         check(packed.fields.at("HomographyPairs") == "5", "IVFPQ verification is not connected");
+
+        check_index_cache(executable, root, split, original);
 
         // Changing only GT must not alter matches, inliers, ranks or Recall/AP.
         for (int number = 2; number <= 6; ++number) {

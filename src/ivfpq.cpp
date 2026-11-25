@@ -1,5 +1,6 @@
 #include "image_search/ivfflat.hpp"
 #include "image_search/ivfpq.hpp"
+#include "image_search/index_io.hpp"
 #include "image_search/kmeans.hpp"
 #include "image_search/distance.hpp"
 #include <stdexcept>
@@ -91,6 +92,45 @@ PqCode PqCodes::code(std::size_t index) const {
     if (index >= count_) throw std::out_of_range("PQ code index out of range");
     PqCode result(subquantizers_);
     for (std::size_t m = 0; m < subquantizers_; ++m) result[m] = get(index, m);
+    return result;
+}
+
+void PqCodes::save(index_io::Writer& writer) const {
+    if (!count_ || !subquantizers_ || nbits_ < 1 || nbits_ > 8) {
+        throw std::runtime_error("Cannot save empty or invalid packed PQ codes");
+    }
+    writer.u64(count_);
+    writer.u64(subquantizers_);
+    writer.u64(static_cast<std::uint64_t>(nbits_));
+    writer.u64(bytes_.size());
+    writer.bytes(bytes_);
+}
+
+PqCodes PqCodes::load(index_io::Reader& reader, std::size_t count,
+                      std::size_t subquantizers, int nbits) {
+    if (!count || !subquantizers || nbits < 1 || nbits > 8) {
+        throw std::runtime_error("Invalid expected packed PQ dimensions");
+    }
+    if (reader.u64() != count || reader.u64() != subquantizers ||
+        reader.u64() != static_cast<std::uint64_t>(nbits)) {
+        throw std::runtime_error("Packed PQ cache dimensions do not match");
+    }
+    const auto maximum = std::numeric_limits<std::size_t>::max();
+    if (count > maximum / subquantizers ||
+        count * subquantizers > (maximum - 7) / static_cast<std::size_t>(nbits)) {
+        throw std::runtime_error("Packed PQ cache dimensions overflow");
+    }
+    const auto total_bits = count * subquantizers * static_cast<std::size_t>(nbits);
+    const auto byte_count = (total_bits + 7) / 8;
+    if (reader.u64() != byte_count || byte_count > reader.remaining()) {
+        throw std::runtime_error("Invalid or truncated packed PQ cache buffer");
+    }
+    PqCodes result(count, subquantizers, nbits);
+    reader.bytes(result.bytes_);
+    // Padding belongs only to the final byte and is always zero on encoding.
+    if (total_bits % 8 && (result.bytes_.back() >> (total_bits % 8)) != 0) {
+        throw std::runtime_error("Nonzero padding bits in packed PQ cache");
+    }
     return result;
 }
 
