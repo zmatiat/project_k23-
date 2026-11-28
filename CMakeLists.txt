@@ -10,6 +10,9 @@ find_package(Eigen3 REQUIRED)
 
 add_compile_options(-O3 -march=native)
 
+# Keep Eigen's small matching products serial; our OpenMP loops stay enabled.
+add_compile_definitions(EIGEN_DONT_PARALLELIZE)
+
 # Assignment 2 executable (the entry point remains src/main.cpp).
 add_executable(verify
     src/main.cpp
@@ -233,7 +236,7 @@ add_executable(test_sift_matching
 )
 
 target_include_directories(test_sift_matching PRIVATE include)
-target_link_libraries(test_sift_matching PRIVATE ${OpenCV_LIBS})
+target_link_libraries(test_sift_matching PRIVATE ${OpenCV_LIBS} Eigen3::Eigen)
 
 add_executable(test_homography
     tests/test_homography.cpp
