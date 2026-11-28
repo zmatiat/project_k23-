@@ -1,5 +1,6 @@
 CXX = g++
-CXXFLAGS = -std=c++2a -O2 -Wall -Wextra -Wpedantic
+# Disable Eigen's internal threading, keeping our explicit OpenMP loops enabled.
+CXXFLAGS = -std=c++2a -O2 -Wall -Wextra -Wpedantic -DEIGEN_DONT_PARALLELIZE
 
 OPENCV_CFLAGS = $(shell pkg-config --cflags opencv4)
 OPENCV_LIBS = $(shell pkg-config --libs opencv4)
@@ -40,7 +41,7 @@ OBJ = $(SRC:.cpp=.o)
 $(TARGET): $(OBJ)
 	$(CXX) $(CXXFLAGS) $(OPENMP_FLAGS) $(OBJ) -o $(TARGET) $(OPENCV_LIBS)
 
-%.o: %.cpp
+%.o: %.cpp Makefile
 	$(CXX) $(CXXFLAGS) $(OPENMP_FLAGS) $(INCLUDES) -c $< -o $@
 
 .PHONY: clean
