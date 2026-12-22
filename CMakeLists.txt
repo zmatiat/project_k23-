@@ -39,6 +39,7 @@ add_executable(verify
     src/homography_evaluation.cpp
     src/grouped_evaluation.cpp
     src/index_cache.cpp
+    src/image_manifest.cpp
     
     #Here i will add more cpp files after creating them 
 )
@@ -326,3 +327,12 @@ add_executable(test_index_cache
 )
 target_include_directories(test_index_cache PRIVATE include)
 target_link_libraries(test_index_cache PRIVATE ${OpenCV_LIBS} OpenMP::OpenMP_CXX)
+
+add_executable(test_image_manifest
+    tests/test_image_manifest.cpp
+    src/image_manifest.cpp
+)
+
+target_include_directories(test_image_manifest PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/include
+)
