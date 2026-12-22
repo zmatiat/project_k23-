@@ -2,6 +2,7 @@
 #include "image_search/sift_extract.hpp"
 #include <filesystem>
 #include <opencv2/opencv.hpp>
+#include <cmath>
 
 namespace image_search {
 
@@ -37,6 +38,71 @@ SiftFeatures extract_sift_features(const cv::Mat& image) {
     // noArray() means that no mask restricts the image region being processed.
     sift->detectAndCompute(image, cv::noArray(), features.keypoints, features.descriptors);
     
+    return features;
+}
+
+SiftFeatures extract_rootsift_features(const cv::Mat& image, int max_keypoints) {
+    if (image.empty()) {
+        throw std::runtime_error("Input image is empty");
+    }
+
+    if (max_keypoints <= 0) {
+        throw std::invalid_argument("max_keypoints must be positive");
+    }
+
+    SiftFeatures features;
+
+    // Extract at most max_keypoints SIFT features.
+    auto sift = cv::SIFT::create(max_keypoints);
+
+    sift ->detectAndCompute(image, cv::noArray(), features.keypoints, features.descriptors);
+
+    if (features.descriptors.empty()) {
+        return features; 
+    }
+
+    // SIFT descriptors must be float32 vectors of length 128. 
+    if (features.descriptors.type() != CV_32F || features.descriptors.cols != 128 || features.descriptors.rows != static_cast<int>(features.keypoints.size())) {
+        throw std::runtime_error("Invalid SIFT features");
+    }
+
+    cv::Mat rootsift_descriptors(0, 128, CV_32F);
+    std::vector<cv::KeyPoint> valid_keypoints;
+    valid_keypoints.reserve(features.keypoints.size());
+
+    // Convert every SIFT descriptor to a RootSIFT descriptor.
+    for (int i = 0; i < features.descriptors.rows; ++i) {
+        const float* d = features.descriptors.ptr<float>(i);
+
+        double sum = 0.0;
+
+        for (int j = 0; j < 128; ++j) {
+            if (!std::isfinite(d[j]) || d[j] < 0.0f) {
+                throw std::runtime_error("Invalid SIFT descriptor value");
+            }
+            sum += d[j];
+        }
+
+        // Discard zero descriptors and their corresponding keypoints.
+        if (sum <= 0.0) {
+            continue;
+        }
+
+        cv::Mat root(1, 128, CV_32F);
+        float* r = root.ptr<float>(0);
+
+        for (int j = 0; j < 128; ++j) {
+            r[j] = static_cast<float>(std::sqrt(d[j] / sum));
+        }
+
+        rootsift_descriptors.push_back(root);
+        valid_keypoints.push_back(features.keypoints[i]);
+    }
+
+    // Keep descriptors and keypoints aligned.
+    features.descriptors = rootsift_descriptors;
+    features.keypoints = valid_keypoints;
+
     return features;
 }
 

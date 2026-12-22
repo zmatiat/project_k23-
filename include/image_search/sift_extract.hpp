@@ -21,4 +21,5 @@ struct SiftFeatures {
 // An image without detected features produces empty containers.
 SiftFeatures extract_sift_features(const cv::Mat& image);
 
+SiftFeatures extract_rootsift_features(const cv::Mat& image, int max_keypoints = 500);
 } // namespace image_search

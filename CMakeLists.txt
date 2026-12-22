@@ -63,6 +63,20 @@ add_executable(test_sift
     src/sift_extract.cpp
 )
 
+# RootSIFT extraction tests
+add_executable(test_rootsift
+    tests/test_rootsift.cpp
+    src/sift_extract.cpp
+)
+
+target_include_directories(test_rootsift PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/include
+)
+
+target_link_libraries(test_rootsift PRIVATE
+    ${OpenCV_LIBS}
+)
+
 target_include_directories(test_sift PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/include
 )
