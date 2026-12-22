@@ -40,6 +40,7 @@ add_executable(verify
     src/grouped_evaluation.cpp
     src/index_cache.cpp
     src/image_manifest.cpp
+    src/local_feature_writer.cpp
     
     #Here i will add more cpp files after creating them 
 )
@@ -335,4 +336,18 @@ add_executable(test_image_manifest
 
 target_include_directories(test_image_manifest PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/include
+)
+
+add_executable(test_local_feature_writer
+    tests/test_local_feature_writer.cpp
+    src/local_feature_writer.cpp
+    src/image_manifest.cpp
+)
+
+target_include_directories(test_local_feature_writer PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/include
+)
+
+target_link_libraries(test_local_feature_writer PRIVATE
+    ${OpenCV_LIBS}
 )
