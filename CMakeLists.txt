@@ -41,6 +41,7 @@ add_executable(verify
     src/index_cache.cpp
     src/image_manifest.cpp
     src/local_feature_writer.cpp
+    src/local_feature_reader.cpp
     
     #Here i will add more cpp files after creating them 
 )
@@ -349,5 +350,20 @@ target_include_directories(test_local_feature_writer PRIVATE
 )
 
 target_link_libraries(test_local_feature_writer PRIVATE
+    ${OpenCV_LIBS}
+)
+
+add_executable(test_local_feature_reader
+    tests/test_local_feature_reader.cpp
+    src/local_feature_reader.cpp
+    src/local_feature_writer.cpp
+    src/image_manifest.cpp
+)
+
+target_include_directories(test_local_feature_reader PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/include
+)
+
+target_link_libraries(test_local_feature_reader PRIVATE
     ${OpenCV_LIBS}
 )
