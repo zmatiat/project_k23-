@@ -10,6 +10,7 @@ OPENMP_FLAGS = -fopenmp
 INCLUDES = -Iinclude $(OPENCV_CFLAGS) $(EIGEN_CFLAGS)
 
 TARGET = verify
+PAIR_TARGET = verify_pair
 
 SRC = src/main.cpp \
 src/dataset.cpp \
@@ -41,10 +42,19 @@ OBJ = $(SRC:.cpp=.o)
 $(TARGET): $(OBJ)
 	$(CXX) $(CXXFLAGS) $(OPENMP_FLAGS) $(OBJ) -o $(TARGET) $(OPENCV_LIBS)
 
+PAIR_SRC = src/fixed_pair.cpp src/dataset.cpp src/sift_extract.cpp \
+src/sift_matching.cpp src/homography.cpp src/ransac.cpp \
+src/homography_evaluation.cpp src/image_manifest.cpp \
+src/local_feature_reader.cpp src/local_feature_writer.cpp
+
+$(PAIR_TARGET): $(PAIR_SRC)
+	$(CXX) $(CXXFLAGS) $(OPENMP_FLAGS) $(INCLUDES) \
+	-DIMAGE_SEARCH_SOURCE_DIR=\"$(CURDIR)\" $(PAIR_SRC) -o $(PAIR_TARGET) $(OPENCV_LIBS)
+
 %.o: %.cpp Makefile
 	$(CXX) $(CXXFLAGS) $(OPENMP_FLAGS) $(INCLUDES) -c $< -o $@
 
 .PHONY: clean
 
 clean:
-	rm -f $(OBJ) $(TARGET)
+	rm -f $(OBJ) $(TARGET) $(PAIR_TARGET)
