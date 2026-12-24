@@ -61,6 +61,34 @@ target_link_libraries(verify PRIVATE
 # Enable warnings 
 target_compile_options(verify PRIVATE -Wall -Wextra -Wpedantic)
 
+add_executable(verify_pair
+    src/fixed_pair.cpp
+    src/dataset.cpp
+    src/sift_extract.cpp
+    src/sift_matching.cpp
+    src/homography.cpp
+    src/ransac.cpp
+    src/homography_evaluation.cpp
+    src/image_manifest.cpp
+    src/local_feature_reader.cpp
+    src/local_feature_writer.cpp
+)
+
+target_include_directories(verify_pair PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/include
+)
+
+target_compile_definitions(verify_pair PRIVATE
+    IMAGE_SEARCH_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}"
+)
+
+target_link_libraries(verify_pair PRIVATE
+    ${OpenCV_LIBS}
+    Eigen3::Eigen
+)
+
+target_compile_options(verify_pair PRIVATE -Wall -Wextra -Wpedantic)
+
 add_executable(test_sift
     tests/test_sift.cpp
     src/sift_extract.cpp
