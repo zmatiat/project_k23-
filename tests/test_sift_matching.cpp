@@ -49,7 +49,12 @@ std::vector<PointMatch> scalar_matches(const SiftFeatures& query,
             }
         }
         if (best < rho * rho * second) {
-            result.push_back({query.keypoints[i].pt, candidate.keypoints[nearest].pt});
+            result.push_back({
+                query.keypoints[i].pt,
+                candidate.keypoints[nearest].pt,
+                static_cast<std::size_t>(i),
+                static_cast<std::size_t>(nearest)
+            });
         }
     }
     return result;
@@ -63,6 +68,8 @@ void check_against_scalar(const SiftFeatures& query, const SiftFeatures& candida
     for (std::size_t i = 0; i < expected.size(); ++i) {
         assert(actual[i].query == expected[i].query);
         assert(actual[i].candidate == expected[i].candidate);
+        assert(actual[i].query_index == expected[i].query_index);
+        assert(actual[i].candidate_index == expected[i].candidate_index);
     }
 }
 
@@ -91,6 +98,8 @@ void check_basic_matching() {
     assert(matches.size() == 1);
     assert(matches[0].query == cv::Point2d(10, 20));
     assert(matches[0].candidate == cv::Point2d(30, 40));
+    assert(matches[0].query_index == 0);
+    assert(matches[0].candidate_index == 0);
 
     // Equal distances and identical descriptors are both ambiguous.
     candidate.descriptors.at<float>(1, 0) = 1.0f;
