@@ -129,7 +129,14 @@ std::vector<PointMatch> match_sift(const SiftFeatures& query, const SiftFeatures
         // Squaring d1 < rho*d2 also squares rho. Strict comparison rejects ties.
         for (int i = 0; i < query_rows; ++i) {
             if (best_squared[i] < rho_squared * second_squared[i]) {
-                matches.push_back({query.keypoints[query_start + i].pt, candidate.keypoints[best_indices[i]].pt});
+                const auto query_index = static_cast<std::size_t>(query_start + i);
+                const auto candidate_index = static_cast<std::size_t>(best_indices[i]);
+                matches.push_back({
+                    query.keypoints[query_index].pt,
+                    candidate.keypoints[candidate_index].pt,
+                    query_index,
+                    candidate_index
+                });
             }
         }
     }
