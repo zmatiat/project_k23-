@@ -37,7 +37,7 @@ struct Options {
     fs::path output;
     fs::path lightglue_path;
     std::string sequence;
-    int target = 2;
+    int target = 2;            // j in [2,6]
     std::string device = "auto";
     double rho = 0.8;
     double tau = 3.0;
@@ -111,6 +111,8 @@ Options parse_options(int argc, char** argv) {
     return options;
 }
 
+// Runs python3 and waits for it to complete. Non zero exit or signal is an error .
+//  waitpid retries on EINTR
 void run_python(const std::vector<std::string>& arguments) {
     std::vector<char*> argv;
     argv.reserve(arguments.size() + 1);
@@ -158,6 +160,9 @@ double parse_double(const std::string& text, const std::string& field) {
     return value;
 }
 
+// Reads the single-row lg.tsv: query_id target_id K ms i0 j0 ... i_{K-1} j_{K-1}.
+// enforces ids match, exactly one row, K consistent with field count, and
+// indices in bounds of the cache.
 std::vector<image_search::PointMatch> read_match_row(
     const fs::path& path, const std::string& query_id, const std::string& target_id,
     const image_search::SiftFeatures& query, const image_search::SiftFeatures& target,
@@ -193,6 +198,7 @@ std::vector<image_search::PointMatch> read_match_row(
     return matches;
 }
 
+// Projects a point with a homography. Returns nullopt if the projected point is invalid.
 std::optional<cv::Point2d> project(const cv::Matx33d& H, const cv::Point2d& point) {
     const cv::Vec3d projected = H * cv::Vec3d(point.x, point.y, 1.0);
     if (!std::isfinite(projected[0]) || !std::isfinite(projected[1]) ||
@@ -210,13 +216,15 @@ void write_number(std::ostream& output, double value) {
 
 struct Evaluation {
     std::size_t matches = 0;
-    std::size_t gt_matches = 0;
+    std::size_t gt_matches = 0;          // measured against H^GT not the estimated H
     image_search::RansacResult verification;
     std::optional<double> corner_error;
     double match_ms = 0.0;
     double ransac_ms = 0.0;
 };
 
+// gt_matches: matches whose query point projected with H^GT is within tau of the
+// target point. Then RANSAC on the same matches; corner_px only if H is valid.
 Evaluation evaluate_pair(const std::vector<image_search::PointMatch>& matches,
                          double match_ms, const cv::Matx33d& ground_truth,
                          cv::Size query_size, const Options& options) {
@@ -242,6 +250,7 @@ Evaluation evaluate_pair(const std::vector<image_search::PointMatch>& matches,
     }
     return result;
 }
+
 
 void write_result(const fs::path& path, const std::string& query_id,
                   const std::string& target_id, const Evaluation& result) {
@@ -269,12 +278,15 @@ void write_result(const fs::path& path, const std::string& query_id,
     require(static_cast<bool>(output), "Failed writing " + path.string());
 }
 
+// returns mean fraction of matches that are ground-truth or inliers, or nullopt
 std::optional<double> mean_fraction(const Evaluation& result, bool ground_truth) {
     if (result.matches == 0 || (!ground_truth && !result.verification.success)) return std::nullopt;
     return static_cast<double>(ground_truth ? result.gt_matches :
         static_cast<std::size_t>(result.verification.inliers_count)) / result.matches;
 }
 
+// One pair summary row. This runner reports a single pair per matcher, so
+// the means are the pairs values and success_rate is 0/1 here 
 void write_summary_row(std::ostream& output, const std::string& split,
                        const std::string& matcher, const Evaluation& result) {
     output << split << '\t' << matcher << '\t';
@@ -296,6 +308,7 @@ void write_summary_row(std::ostream& output, const std::string& split,
 int main(int argc, char** argv) try {
     const Options options = parse_options(argc, argv);
     image_search::Dataset dataset(options.hpatches, options.split);
+    // Fixed mode runs on validation sequences only (I1..I6 present).
     const auto validation = dataset.with_type(image_search::DatasetType::Validation);
     const auto sequence = std::find_if(validation.begin(), validation.end(),
         [&](const auto* item) { return item->name == options.sequence; });
@@ -308,9 +321,11 @@ int main(int argc, char** argv) try {
     const std::string target_id = options.sequence + "/" + std::to_string(options.target);
     const auto query_image = image_search::load_image(query_path);
     const auto target_image = image_search::load_image(target_path);
+    // Same S=500 cap as prepare default so both matchers see identical points.
     const auto extracted_query = image_search::extract_rootsift_features(query_image, 500);
     const auto extracted_target = image_search::extract_rootsift_features(target_image, 500);
 
+    // write this pairs cache so neural.py reads the exact same keypoints, then read it back
     fs::create_directories(options.output);
     image_search::LocalFeatureWriter cache_writer(options.output);
     cache_writer.append_image(query_id, query_path, query_image.size(), extracted_query);
@@ -320,6 +335,7 @@ int main(int argc, char** argv) try {
     const auto query = feature_cache.load_features(query_id);
     const auto target = feature_cache.load_features(target_id);
 
+    // pairs.tsv: rank = j-1 for target I_j
     const auto pairs_path = options.output / "pairs.tsv";
     {
         std::ofstream pairs(pairs_path);
@@ -346,6 +362,7 @@ int main(int argc, char** argv) try {
         require(static_cast<bool>(output), "Failed writing classic.tsv");
     }
 
+    //read the lightglue matches from neural.py which uses the same cache and pair as above
     const fs::path script = fs::path(IMAGE_SEARCH_SOURCE_DIR) / "neural.py";
     std::vector<std::string> python_args{
         "python3", script.string(), "lightglue",
@@ -363,6 +380,7 @@ int main(int argc, char** argv) try {
     double lightglue_ms = 0.0;
     const auto lightglue_matches = read_match_row(
         options.output / "lg.tsv", query_id, target_id, query, target, lightglue_ms);
+    // HPatches stores the GT homography next to the images as H_1_j.
     const auto ground_truth = image_search::read_ground_truth_homography(
         ((*sequence)->images[0].parent_path() /
          ("H_1_" + std::to_string(options.target))).c_str());

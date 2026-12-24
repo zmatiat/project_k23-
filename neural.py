@@ -14,6 +14,8 @@ RECORD_WIDTH = 132
 
 
 def read_catalog(cache_dir):
+    #validate and read images.tsv into a dict of image_id -> (path, width, height, start, count)
+    #also each row starts at the expected start index, and the next row's start is the previous row's start + count
     catalog = {}
     expected_start = 0
     with (cache_dir / "images.tsv").open(encoding="utf-8", newline="") as stream:
@@ -32,6 +34,7 @@ def read_catalog(cache_dir):
 
 
 def read_pairs(path, catalog):
+    #pairs.tsv has three fields: query_id, target_id, rank. Validate that both IDs exist in the catalog and return a list of (query_id, target_id, rank) tuples.
     pairs = []
     with path.open(encoding="utf-8", newline="") as stream:
         for line_number, row in enumerate(csv.reader(stream, delimiter="\t"), 1):
@@ -45,6 +48,7 @@ def read_pairs(path, catalog):
 
 
 def choose_device(requested, torch):
+    #autoselect device if requested is "auto", otherwise validate that the requested device is available and return a torch.device object.
     if requested == "auto":
         requested = "cuda" if torch.cuda.is_available() else "cpu"
     if requested == "cuda" and not torch.cuda.is_available():
@@ -67,6 +71,8 @@ def main():
     args = parse_args()
     catalog = read_catalog(args.cache)
     pairs = read_pairs(args.pairs, catalog)
+    #openthe local.f32 file as a memory-mapped numpy array of shape (record_count, RECORD_WIDTH) and dtype float32. 
+    #validate that the file size is a multiple of the record size and that the number of records matches the expected count from the catalog.
     feature_path = args.cache / "local.f32"
     record_bytes = RECORD_WIDTH * np.dtype("<f4").itemsize
     feature_bytes = feature_path.stat().st_size
@@ -84,7 +90,7 @@ def main():
         if record_count
         else np.empty((0, RECORD_WIDTH), dtype="<f4")
     )
-
+    #allow overriding the LightGlue import path for testing purposes. If args.lightglue_path is provided, insert it at the beginning of sys.path.
     if args.lightglue_path:
         sys.path.insert(0, str(args.lightglue_path.resolve()))
 
@@ -95,6 +101,8 @@ def main():
     matcher = LightGlue(features="sift").eval().to(device)
 
     def load_features(image_id):
+        #build a dictionary that light expects .
+        #coolumns are: x, y, scale, orientation, descriptor[128]
         _, width, height, start, count = catalog[image_id]
         rows = torch.from_numpy(features[start : start + count].copy())
         return {
@@ -104,7 +112,7 @@ def main():
             "descriptors": rows[None, :, 4:].to(device),
             "image_size": torch.tensor([[width, height]], dtype=torch.float32, device=device),
         }
-
+    #first call triggers CUDA kernel compilation, so run one pair first to avoid timing that overhead in the results.
     if device.type == "cuda":
         for query_id, target_id, _ in pairs:
             query = load_features(query_id)
@@ -121,10 +129,14 @@ def main():
         for query_id, target_id, _ in pairs:
             query = load_features(query_id)
             target = load_features(target_id)
+            #lightglue will crash if either image has zero keypoints
+            #so handle that case separately and return an empty match list with zero elapsed time
             if query["keypoints"].shape[1] == 0 or target["keypoints"].shape[1] == 0:
                 matches = []
                 elapsed_ms = 0.0
             else:
+                #perform the matching but also time it. Use torch.inference_mode() to avoid tracking gradients and synchronize 
+                #the cuda device before and after to get accurate timing
                 if device.type == "cuda":
                     torch.cuda.synchronize(device)
                 start_time = perf_counter()
