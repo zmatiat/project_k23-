@@ -1,0 +1,12 @@
+# Numerical operations
+numpy==2.5.5
+
+# Image loading and preprocessing
+Pillow==13.0.0
+
+# Deep learning
+torch==2.16.0
+torchvision==0.29.2
+
+# Official LightGlue implementation
+lightglue @ git+https://github.com/cvg/LightGlue.git@5a650c444718caffc2669dc0094cde908f42dd73
