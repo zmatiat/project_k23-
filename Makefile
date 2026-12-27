@@ -11,6 +11,7 @@ INCLUDES = -Iinclude $(OPENCV_CFLAGS) $(EIGEN_CFLAGS)
 
 TARGET = verify
 PAIR_TARGET = verify_pair
+MATCH_TARGET = match_cache
 
 SRC = src/main.cpp \
 src/dataset.cpp \
@@ -54,10 +55,17 @@ $(PAIR_TARGET): $(PAIR_SRC)
 	$(CXX) $(CXXFLAGS) $(OPENMP_FLAGS) $(INCLUDES) \
 	-DIMAGE_SEARCH_SOURCE_DIR=\"$(CURDIR)\" $(PAIR_SRC) -o $(PAIR_TARGET) $(OPENCV_LIBS)
 
+MATCH_SRC = src/cache_match.cpp src/dataset.cpp src/sift_matching.cpp \
+src/image_manifest.cpp src/local_feature_reader.cpp
+
+$(MATCH_TARGET): $(MATCH_SRC)
+	$(CXX) $(CXXFLAGS) $(OPENMP_FLAGS) $(INCLUDES) \
+	-DIMAGE_SEARCH_SOURCE_DIR=\"$(CURDIR)\" $(MATCH_SRC) -o $(MATCH_TARGET) $(OPENCV_LIBS)
+
 %.o: %.cpp Makefile
 	$(CXX) $(CXXFLAGS) $(OPENMP_FLAGS) $(INCLUDES) -c $< -o $@
 
 .PHONY: clean
 
 clean:
-	rm -f $(OBJ) $(TARGET) $(PAIR_TARGET)
+	rm -f $(OBJ) $(TARGET) $(PAIR_TARGET) $(MATCH_TARGET)
