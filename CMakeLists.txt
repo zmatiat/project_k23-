@@ -421,6 +421,22 @@ target_link_libraries(test_local_feature_reader PRIVATE
     ${OpenCV_LIBS}
 )
 
+add_executable(test_cache_match
+    tests/test_cache_match.cpp
+    src/local_feature_writer.cpp
+    src/image_manifest.cpp
+)
+
+target_include_directories(test_cache_match PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/include
+)
+
+target_link_libraries(test_cache_match PRIVATE
+    ${OpenCV_LIBS}
+)
+
+add_dependencies(test_cache_match match_cache)
+
 add_executable(test_bovw_vocabulary
     tests/test_bovw_vocabulary.cpp
     src/bovw_vocabulary.cpp
