@@ -91,6 +91,29 @@ target_link_libraries(verify_pair PRIVATE
 
 target_compile_options(verify_pair PRIVATE -Wall -Wextra -Wpedantic)
 
+add_executable(match_cache
+    src/cache_match.cpp
+    src/dataset.cpp
+    src/sift_matching.cpp
+    src/image_manifest.cpp
+    src/local_feature_reader.cpp
+)
+
+target_include_directories(match_cache PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/include
+)
+
+target_compile_definitions(match_cache PRIVATE
+    IMAGE_SEARCH_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}"
+)
+
+target_link_libraries(match_cache PRIVATE
+    ${OpenCV_LIBS}
+    Eigen3::Eigen
+)
+
+target_compile_options(match_cache PRIVATE -Wall -Wextra -Wpedantic)
+
 add_executable(test_sift
     tests/test_sift.cpp
     src/sift_extract.cpp
