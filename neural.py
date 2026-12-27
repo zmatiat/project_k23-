@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run the official LightGlue-SIFT matcher on cached RootSIFT features."""
+"""Extract DINO v1 embeddings and run LightGlue-SIFT matching."""
 
 import argparse
 import csv
@@ -57,18 +57,74 @@ def choose_device(requested, torch):
 
 
 def parse_args():
-    parser = argparse.ArgumentParser()
-    parser.add_argument("command", choices=("lightglue",))
-    parser.add_argument("--cache", type=Path, required=True)
-    parser.add_argument("--pairs", type=Path, required=True)
-    parser.add_argument("--out", type=Path, required=True)
-    parser.add_argument("--device", choices=("auto", "cpu", "cuda"), default="auto")
-    parser.add_argument("--lightglue-path", type=Path)
-    return parser.parse_args()
+    parser = argparse.ArgumentParser(
+        description="DINO feature extraction and LightGlue matching"
+    )
+
+    subparsers = parser.add_subparsers(
+        dest="command",
+        required=True
+    )
+
+    # DINO embedding extraction.
+    dino_parser = subparsers.add_parser(
+        "dino",
+        help="Extract DINO v1 image embeddings"
+    )
+
+    dino_parser.add_argument(
+        "--cache", type=Path, required=True
+    )
+
+    dino_parser.add_argument(
+        "--device",
+        choices=("auto", "cpu", "cuda"),
+        default="auto"
+    )
+
+    dino_parser.add_argument(
+        "--batch-size",
+        type=int,
+        default=32
+    )
+
+    # LightGlue matching.
+    lightglue_parser = subparsers.add_parser(
+        "lightglue",
+        help="Run LightGlue-SIFT matching"
+    )
+
+    lightglue_parser.add_argument(
+        "--cache", type=Path, required=True
+    )
+
+    lightglue_parser.add_argument(
+        "--pairs", type=Path, required=True
+    )
+
+    lightglue_parser.add_argument(
+        "--out", type=Path, required=True
+    )
+
+    lightglue_parser.add_argument(
+        "--device",
+        choices=("auto", "cpu", "cuda"),
+        default="auto"
+    )
+
+    lightglue_parser.add_argument(
+        "--lightglue-path", type=Path
+    )
+
+    args = parser.parse_args()
+
+    if args.command == "dino" and args.batch_size <= 0:
+        parser.error("--batch-size must be positive")
+
+    return args
 
 
-def main():
-    args = parse_args()
+def run_lightglue(args):
     catalog = read_catalog(args.cache)
     pairs = read_pairs(args.pairs, catalog)
     #openthe local.f32 file as a memory-mapped numpy array of shape (record_count, RECORD_WIDTH) and dtype float32. 
@@ -150,6 +206,84 @@ def main():
                 [query_id, target_id, len(matches), f"{elapsed_ms:.9g}"]
                 + [index for pair in matches for index in pair]
             )
+
+
+def build_dino_transform():
+    """Create the image preprocessing pipeline for DINO v1."""
+
+    from torchvision import transforms
+    from torchvision.transforms import InterpolationMode
+
+    return transforms.Compose([
+
+        # Resize directly to 256x256 without cropping.
+        transforms.Resize(
+            (256, 256),
+            interpolation=InterpolationMode.BICUBIC,
+            antialias=True
+        ),
+
+        # Convert RGB pixels to a float tensor in [0, 1].
+        transforms.ToTensor(),
+
+        # Apply ImageNet normalization.
+        transforms.Normalize(
+            mean=(0.485, 0.456, 0.406),
+            std=(0.229, 0.224, 0.225)
+        )
+    ])
+
+
+def load_dino_image(image_path, transform):
+    """Load an image as RGB and apply DINO preprocessing."""
+
+    from PIL import Image
+
+    if not image_path.is_file():
+        raise FileNotFoundError(
+            f"Image file does not exist: {image_path}"
+        )
+
+    with Image.open(image_path) as image:
+
+        # DINO expects three RGB channels.
+        rgb_image = image.convert("RGB")
+
+        # Return a tensor with shape (3, 256, 256).
+        return transform(rgb_image)
+
+def load_dino_model(device):
+    """Load the official pretrained DINO v1 ViT-S/16 model."""
+
+    import torch
+
+    model = torch.hub.load(
+        "facebookresearch/dino:main",
+        "dino_vits16",
+        pretrained=True
+    )
+
+    # Set the model to evaluation mode.
+    model.eval()
+
+    # Move the model to the selected device.
+    model = model.to(device)
+
+    return model
+
+def run_dino(args):
+    # DINO extraction will be implemented in the next step.
+    raise NotImplementedError("DINO extraction is not implemented yet")
+
+
+def main():
+    args = parse_args()
+
+    if args.command == "dino":
+        run_dino(args)
+
+    elif args.command == "lightglue":
+        run_lightglue(args)
 
 
 if __name__ == "__main__":
