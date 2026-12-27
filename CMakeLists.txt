@@ -42,6 +42,7 @@ add_executable(verify
     src/image_manifest.cpp
     src/local_feature_writer.cpp
     src/local_feature_reader.cpp
+    src/bovw_vocabulary.cpp
     
     #Here i will add more cpp files after creating them 
 )
@@ -394,4 +395,23 @@ target_include_directories(test_local_feature_reader PRIVATE
 
 target_link_libraries(test_local_feature_reader PRIVATE
     ${OpenCV_LIBS}
+)
+
+add_executable(test_bovw_vocabulary
+    tests/test_bovw_vocabulary.cpp
+    src/bovw_vocabulary.cpp
+    src/dataset.cpp
+    src/kmeans.cpp
+    src/local_feature_reader.cpp
+    src/local_feature_writer.cpp
+    src/image_manifest.cpp
+)
+
+target_include_directories(test_bovw_vocabulary PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/include
+)
+
+target_link_libraries(test_bovw_vocabulary PRIVATE
+    ${OpenCV_LIBS}
+    OpenMP::OpenMP_CXX
 )
