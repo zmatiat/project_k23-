@@ -8,9 +8,10 @@ import sys
 from time import perf_counter
 
 import numpy as np
-
+from tempfile import NamedTemporaryFile
 
 RECORD_WIDTH = 132
+DINO_DIM = 384
 
 
 def read_catalog(cache_dir):
@@ -272,8 +273,142 @@ def load_dino_model(device):
     return model
 
 def run_dino(args):
-    # DINO extraction will be implemented in the next step.
-    raise NotImplementedError("DINO extraction is not implemented yet")
+    """Extract L2-normalized DINO embeddings for all cached images."""
+
+    import torch
+
+    # Read image metadata in images.tsv order.
+    catalog = read_catalog(args.cache)
+
+    if not catalog:
+        raise ValueError("Empty image catalog")
+
+    if args.batch_size <= 0:
+        raise ValueError("Batch size must be positive")
+
+    # Preserve the image order of images.tsv.
+    image_paths = [
+        metadata[0] for metadata in catalog.values()
+    ]
+
+    total_images = len(image_paths)
+
+    # Select the execution device.
+    device = choose_device(args.device, torch)
+
+    print(f"Using device: {device}")
+    print(f"Total images: {total_images}")
+    print(f"Batch size: {args.batch_size}")
+
+    # Load the pretrained model and preprocessing pipeline once.
+    model = load_dino_model(device)
+    transform = build_dino_transform()
+
+    output_path = args.cache / "dino.f32"
+
+    temp_path = None
+
+    try:
+        # Write to a temporary file to avoid incomplete cache files.
+        with NamedTemporaryFile(
+            mode="wb",
+            dir=args.cache,
+            prefix="dino_",
+            suffix=".tmp",
+            delete=False
+        ) as output:
+
+            temp_path = Path(output.name)
+
+            # Disable gradient computation during inference.
+            with torch.inference_mode():
+
+                for start in range(
+                    0, total_images, args.batch_size
+                ):
+                    end = min(
+                        start + args.batch_size,
+                        total_images
+                    )
+
+                    # Select the current batch of image paths.
+                    batch_paths = image_paths[start:end]
+
+                    # Load and preprocess each image.
+                    images = [
+                        load_dino_image(path, transform)
+                        for path in batch_paths
+                    ]
+
+                    # Shape: [B, 3, 256, 256]
+                    batch = torch.stack(images, dim=0).to(device)
+
+                    # Extract CLS embeddings.
+                    # Shape: [B, 384]
+                    embeddings = model(batch).float()
+
+                    # Validate the output dimensions.
+                    if embeddings.shape != (len(batch_paths), DINO_DIM):
+                        raise RuntimeError(
+                            f"Unexpected DINO output shape: "
+                            f"{embeddings.shape}"
+                        )
+
+                    # Reject NaN and infinite values.
+                    if not torch.isfinite(embeddings).all().item():
+                        raise RuntimeError(
+                            "Non-finite DINO embedding values"
+                        )
+
+                    # Compute the L2 norm of each embedding.
+                    norms = torch.linalg.vector_norm(
+                        embeddings,
+                        ord=2,
+                        dim=1,
+                        keepdim=True
+                    )
+
+                    if (
+                        not torch.isfinite(norms).all().item()
+                        or (norms <= 0).any().item()
+                    ):
+                        raise RuntimeError(
+                            "Invalid DINO embedding norm"
+                        )
+
+                    # Normalize each embedding independently.
+                    embeddings = embeddings / norms
+
+                    # Convert to little-endian float32.
+                    values = embeddings.cpu().numpy().astype(
+                        "<f4", copy=False
+                    )
+
+                    # Write one embedding per image without a header.
+                    output.write(values.tobytes(order="C"))
+
+                    print(
+                        f"DINO embeddings: {end}/{total_images}",
+                        flush=True
+                    )
+
+        # Verify the expected binary file size.
+        expected_bytes = (
+            total_images * DINO_DIM * np.dtype("<f4").itemsize
+        )
+
+        if temp_path.stat().st_size != expected_bytes:
+            raise RuntimeError("Incorrect DINO file size")
+
+        # Replace the final file only after successful extraction.
+        temp_path.replace(output_path)
+
+        print(f"DINO embeddings saved to {output_path}")
+
+    finally:
+        # Remove temporary files if extraction fails.
+        if temp_path is not None:
+            temp_path.unlink(missing_ok=True)
 
 
 def main():
