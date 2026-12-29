@@ -37,8 +37,12 @@ src/reranking.cpp \
 src/homography_evaluation.cpp \
 src/grouped_evaluation.cpp \
 src/index_cache.cpp \
+src/image_manifest.cpp \
+src/local_feature_writer.cpp \
+src/local_feature_reader.cpp \
 src/bovw_vocabulary.cpp \
 src/bovw_encoding.cpp \
+src/prepare.cpp
 
 
 OBJ = $(SRC:.cpp=.o)
@@ -61,6 +65,9 @@ src/image_manifest.cpp src/local_feature_reader.cpp
 $(MATCH_TARGET): $(MATCH_SRC)
 	$(CXX) $(CXXFLAGS) $(OPENMP_FLAGS) $(INCLUDES) \
 	-DIMAGE_SEARCH_SOURCE_DIR=\"$(CURDIR)\" $(MATCH_SRC) -o $(MATCH_TARGET) $(OPENCV_LIBS)
+
+
+src/prepare.o: CXXFLAGS += -DIMAGE_SEARCH_SOURCE_DIR='"$(CURDIR)"'
 
 %.o: %.cpp Makefile
 	$(CXX) $(CXXFLAGS) $(OPENMP_FLAGS) $(INCLUDES) -c $< -o $@
