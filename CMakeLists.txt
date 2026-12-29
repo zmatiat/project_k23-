@@ -16,6 +16,7 @@ add_compile_definitions(EIGEN_DONT_PARALLELIZE)
 # Assignment 2 executable (the entry point remains src/main.cpp).
 add_executable(verify
     src/main.cpp
+    src/prepare.cpp
     src/dataset.cpp
     src/sift_extract.cpp
     src/sift_feature_cache.cpp
@@ -52,6 +53,9 @@ target_include_directories(verify PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/include
 )
 
+target_compile_definitions(verify PRIVATE
+    IMAGE_SEARCH_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}"
+)
 
 # Link OpenCV
 target_link_libraries(verify PRIVATE

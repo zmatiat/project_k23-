@@ -29,8 +29,17 @@
 #include "image_search/homography_evaluation.hpp"
 #include "image_search/grouped_evaluation.hpp"
 #include "image_search/index_cache.hpp"
+#include "image_search/prepare.hpp"
 
 int main(int argc, char* argv[]) try {
+
+    // Handle prepare before the Assignment 2 argument parser.
+    if (argc > 1 && std::string(argv[1]) == "prepare") {
+        const auto options = image_search::parse_prepare_options(argc, argv);
+        image_search::run_prepare(options);
+        return 0;
+    }
+    
     int D = 0;
     int S = 0;
     int vocab = 0;
