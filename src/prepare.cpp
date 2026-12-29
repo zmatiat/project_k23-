@@ -3,7 +3,13 @@
 #include "image_search/local_feature_reader.hpp"
 #include "image_search/local_feature_writer.hpp"
 #include "image_search/sift_extract.hpp"
-
+#include "image_search/bovw_vocabulary.hpp"
+#include "image_search/bovw_encoding.hpp"
+#include <cerrno>
+#include <spawn.h>
+#include <sys/wait.h>
+#include <unistd.h>
+#include <vector>
 #include <cstddef>
 #include <iostream>
 #include <charconv>
@@ -11,6 +17,10 @@
 #include <string>
 #include <system_error>
 #include <unordered_set>
+
+#ifndef IMAGE_SEARCH_SOURCE_DIR
+#define IMAGE_SEARCH_SOURCE_DIR "."
+#endif
 
 namespace image_search {
 namespace {
@@ -55,6 +65,82 @@ bool append_local_image( LocalFeatureWriter& writer, const std::string& id, cons
     writer.append_image(id, path, image.size(), features);
 
     return true;
+}
+
+// Run one Python process for the entire image catalog.
+void run_dino(const PrepareOptions& options, std::size_t image_count, const std::filesystem::path& script
+) {
+    std::vector<std::string> args{
+        "python3",
+        script.string(),
+        "dino",
+        "--cache", options.cache_dir.string(),
+        "--device", options.device,
+        "--batch-size", std::to_string(options.batch_size)
+    };
+
+    // Pass separate arguments so that paths
+    // containing spaces work correctly.
+    std::vector<char*> argv;
+
+    for (auto& arg : args) {
+        argv.push_back(arg.data());
+    }
+
+    argv.push_back(nullptr);
+
+    std::cout << "Starting DINO extraction...\n" << std::flush;
+
+    // Start the Python process.
+    pid_t pid = -1;
+
+    const int error = posix_spawnp(
+        &pid,
+        argv[0],
+        nullptr,
+        nullptr,
+        argv.data(),
+        environ
+    );
+
+    if (error != 0) {
+        throw std::system_error( error, std::generic_category(), "Cannot start python3");
+    }
+
+    // Wait for Python to finish.
+    int status = 0;
+
+    while (waitpid(pid, &status, 0) == -1) {
+        if (errno != EINTR) {
+            throw std::system_error(errno, std::generic_category(), "Cannot wait for DINO");
+        }
+    }
+
+    // Check whether Python terminated successfully.
+    if (!WIFEXITED(status)) {
+        throw std::runtime_error("DINO process terminated abnormally");
+    }
+
+    if (WEXITSTATUS(status) != 0) {
+        throw std::runtime_error("DINO failed with exit code " + std::to_string(WEXITSTATUS(status)));
+    }
+
+    // Verify that dino.f32 contains exactly
+    // one 384-dimensional embedding per image.
+    const auto output = options.cache_dir / "dino.f32";
+
+    constexpr std::size_t row_bytes = 384 * 4;
+
+    if (!std::filesystem::is_regular_file(output)) {
+        throw std::runtime_error("Missing dino.f32");
+    }
+
+    const auto bytes = std::filesystem::file_size(output);
+
+    if (bytes % row_bytes != 0 || bytes / row_bytes != image_count) {
+
+        throw std::runtime_error("dino.f32 size does not match images.tsv");
+    }
 }
 
 } // anonymous namespace
@@ -209,6 +295,35 @@ PrepareOptions parse_prepare_options(int argc, char* argv[]) {
     }
 
     return options;
+}
+
+void run_prepare(const PrepareOptions& options) {
+    const auto script = std::filesystem::path(IMAGE_SEARCH_SOURCE_DIR) / "neural.py";
+
+    if (!std::filesystem::is_regular_file(script)) {
+        throw std::runtime_error("Cannot find " + script.string());
+    }
+    
+    // Read the split and locate all HPatches sequences.
+    const Dataset dataset(options.hpatches_root, options.split_file);
+
+    // Write images.tsv and local.f32,
+    // then open the local cache.
+    const auto reader = prepare_local_features(dataset, options);
+
+    // Learn the visual vocabulary from training
+    // RootSIFT descriptors only.
+    const cv::Mat centers = train_bovw_vocabulary(dataset, reader, options.vocab_size, options.seed);
+
+    // Save the trained visual vocabulary.
+    save_bovw_vocabulary(options.cache_dir, centers);
+
+    // Encode every cached image in the order of images.tsv.
+    save_bovw_encodings(reader, centers, options.cache_dir);
+
+    std::cout << "BoVW vectors: " << reader.rows().size() << ", dimensions: " << centers.rows << '\n';
+
+    // DINO extraction will be added in step 9.6.
 }
 
 } // namespace image_search
