@@ -3,6 +3,7 @@
 #include <cstddef>
 #include <filesystem>
 #include <string>
+#include <vector>
 
 namespace image_search {
 
@@ -27,7 +28,19 @@ struct RetrievalOptions {
     int nbits = 0;
 };
 
+// Common inputs for the two matcher rows in queries.tsv, including empty queries.
+struct RetrievalMetrics {
+    std::string query_id;
+    std::size_t candidates;
+    double recall_c;
+    double ann_overlap_c;
+    double r5_before;
+    double r10_before;
+    double ap10_before;
+    double search_ms;
+};
+
 RetrievalOptions parse_retrieval_options(int argc, char* argv[]);
-void run_retrieval(const RetrievalOptions& options);
+std::vector<RetrievalMetrics> run_retrieval(const RetrievalOptions& options);
 
 } // namespace image_search

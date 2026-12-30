@@ -45,6 +45,22 @@ class ExactRetrievalTest(unittest.TestCase):
             "-out", str(self.cache / (folder or representation)), *extra,
         ], capture_output=True, text=True)
 
+    def check_metrics(self, folder, rows, exact):
+        metrics = (self.cache / folder / "retrieval.tsv").read_text().splitlines()
+        self.assertEqual(len(metrics), 2)
+        for query, line in zip(("i_a/1", "v_b/1"), metrics):
+            fields = line.split("\t")
+            self.assertEqual(fields[0], query)
+            targets = [r.split("\t")[1] for r in rows if r.startswith(query + "\t")]
+            reference = {r.split("\t")[1] for r in exact if r.startswith(query + "\t")}
+            ranks = [i for i, t in enumerate(targets, 1) if t.split("/")[0] == query.split("/")[0]]
+            first_ten = [r for r in ranks if r <= 10]
+            expected = [len(targets), len(ranks) / 5, len(reference.intersection(targets)) / len(reference), sum(r <= 5 for r in ranks) / 5, len(first_ten) / 5, sum(j / r for j, r in enumerate(first_ten, 1)) / 5]
+            self.assertEqual(len(fields), 8)
+            for value, actual in zip(expected, fields[1:7]):
+                self.assertAlmostEqual(value, float(actual))
+            self.assertGreaterEqual(float(fields[7]), 0)
+
     def test_top_c_and_ties(self):
         for representation in ("bovw", "dino"):
             result = self.invoke(representation, "-C", "10")
@@ -56,6 +72,7 @@ class ExactRetrievalTest(unittest.TestCase):
                     expected.append(f"{query}\t{target}\t{rank}")
             output = self.cache / representation / "pairs.tsv"
             self.assertEqual(output.read_text().splitlines(), expected)
+            self.check_metrics(representation, expected, expected)
 
     def test_ann_methods(self):
         methods = {
@@ -77,6 +94,7 @@ class ExactRetrievalTest(unittest.TestCase):
                         self.assertIn("IVF training images: 6", result.stdout)
                     rows = (self.cache / folder / "pairs.tsv").read_text().splitlines()
                     outputs[method] = rows
+                    self.check_metrics(folder, rows, outputs["-exact"])
                     for query in ("i_a/1", "v_b/1"):
                         hits = [row.split("\t") for row in rows if row.startswith(query + "\t")]
                         targets = {hit[1] for hit in hits}
@@ -88,6 +106,27 @@ class ExactRetrievalTest(unittest.TestCase):
             # Probing every vertex or cluster must recover the exact ordering.
             self.assertEqual(outputs["-hypercube"], outputs["-exact"])
             self.assertEqual(outputs["-ivfflat"], outputs["-exact"])
+
+    def test_empty_and_short_lists(self):
+        # Train two distinct centers. Only the distractor shares the queries' center.
+        path = self.cache / "bovw.f32"
+        data = bytearray(path.read_bytes())
+        struct.pack_into("<3f", data, 0, 0, 1, 0)
+        exact = self.invoke("bovw", folder="reference")
+        self.assertEqual(exact.returncode, 0, exact.stderr)
+        reference = (self.cache / "reference/pairs.tsv").read_text().splitlines()
+        for folder, count in (("short", 1), ("empty", 0)):
+            if count == 0:
+                # Move im1.jpg into the other cluster.
+                struct.pack_into("<3f", data, len(data) - 24, 0, 1, 0)
+            path.write_bytes(data)
+            result = self.invoke("bovw", "-kclusters", "2", "-nprobe", "1",
+                                 method="-ivfflat", folder=folder)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            rows = (self.cache / folder / "pairs.tsv").read_text().splitlines()
+            self.assertEqual(len(rows), 2 * count)
+            self.check_metrics(folder, rows, reference)
+            self.assertIn("Queries with fewer than C candidates: 2 / 2", result.stdout)
 
     def test_invalid_ann_parameters(self):
         # Six training images, eleven database images. Seven clusters or eight
