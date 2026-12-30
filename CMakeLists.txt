@@ -99,6 +99,8 @@ add_executable(match_cache
     src/cache_match.cpp
     src/dataset.cpp
     src/sift_matching.cpp
+    src/homography.cpp
+    src/ransac.cpp
     src/image_manifest.cpp
     src/local_feature_reader.cpp
 )
