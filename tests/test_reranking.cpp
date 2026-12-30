@@ -5,19 +5,36 @@
 #include <vector>
 
 int main() {
-    std::vector<image_search::CandidateResult> candidates{
-        {30, 0, 12, 5, 1.8, true},
-        {10, 1, 20, 9, 2.2, true},
-        {20, 2, 8, 5, 1.2, true},
-        {40, 3, 2, 0, 100.0, false},
+    std::vector<image_search::CandidateResult> classic{
+        {50, 4, 12, 7, 2.0, true},
+        {30, 2, 12, 7, 1.0, true},
+        {20, 1, 12, 9, 5.0, true},
+        {10, 0, 12, 7, 1.0, true},
+        {80, 6, 0, 100, -100.0, false},
+        {70, 5, 0, 80, -50.0, false},
     };
 
-    image_search::sort_candidates(candidates);
+    auto lightglue = classic;
+    lightglue[0].ransac_inliers = 5;
+    lightglue[0].median_error = 0.5;
+    lightglue[1].ransac_inliers = 8;
+    lightglue[1].median_error = 1.0;
+    lightglue[2].ransac_inliers = 8;
+    lightglue[2].median_error = 0.5;
+    lightglue[3].ransac_inliers = 8;
+    lightglue[3].median_error = 0.5;
 
-    assert(candidates[0].image_id == 10);
-    assert(candidates[1].image_id == 20);
-    assert(candidates[2].image_id == 30);
-    assert(candidates[3].image_id == 40);
+    image_search::sort_candidates(classic);
+    image_search::sort_candidates(lightglue);
+
+    const std::vector<int> expected_classic{20, 10, 30, 50, 70, 80};
+    for (std::size_t i = 0; i < expected_classic.size(); ++i) {
+        assert(classic[i].image_id == expected_classic[i]);
+    }
+    const std::vector<int> expected_lightglue{10, 20, 30, 50, 70, 80};
+    for (std::size_t i = 0; i < expected_lightglue.size(); ++i) {
+        assert(lightglue[i].image_id == expected_lightglue[i]);
+    }
 
     std::vector<image_search::CandidateResult> match_ranked{
         {50, 4, 0, 0, 0.0, false},
