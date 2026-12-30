@@ -1,6 +1,7 @@
 #include "image_search/retrieval.hpp"
 #include "image_search/dataset.hpp"
 #include "image_search/exact_search.hpp"
+#include "image_search/evaluation.hpp"
 #include "image_search/index_cache.hpp"
 #include "image_search/ivfflat.hpp"
 #include "image_search/kmeans.hpp"
@@ -12,6 +13,7 @@
 #include <chrono>
 #include <cmath>
 #include <fstream>
+#include <iomanip>
 #include <iostream>
 #include <limits>
 #include <memory>
@@ -78,6 +80,7 @@ struct RetrievalData {
     Vectors training;
     std::vector<std::string> query_ids;
     Vectors queries;
+    std::vector<std::vector<std::size_t>> relevant;
     std::vector<std::string> database_ids;
     Vectors database;
     std::size_t distractors = 0;
@@ -116,7 +119,10 @@ RetrievalData load_retrieval_data(const RetrievalOptions& options) {
             } else if (view == 1) {
                 data.query_ids.push_back(id);
                 data.queries.push_back(std::move(vectors[entry->second]));
+                data.relevant.emplace_back();
             } else {
+                // Views 2..6 of this sequence are the five relevant database IDs.
+                data.relevant.back().push_back(data.database_ids.size());
                 data.database_ids.push_back(id);
                 data.database.push_back(std::move(vectors[entry->second]));
             }
@@ -201,6 +207,34 @@ std::vector<RankedResult> search_index(const CachedIndex& index, const Retrieval
         ranked.push_back({static_cast<std::size_t>(id), distance});
     }
     return ranked;
+}
+
+// Each database index identifies exactly one image in both rankings.
+double overlap_fraction(const std::vector<std::size_t>& hits,
+                        const std::vector<RankedResult>& reference) {
+    std::unordered_set<std::size_t> ids(hits.begin(), hits.end());
+    std::size_t common = 0;
+    for (const auto& result : reference) common += ids.contains(result.index);
+    return static_cast<double>(common) / reference.size();
+}
+
+void print_summary(const std::vector<RetrievalMetrics>& rows, std::size_t requested) {
+    auto mean = [&](double RetrievalMetrics::*field) {
+        double sum = 0;
+        for (const auto& row : rows) sum += row.*field;
+        return sum / rows.size();
+    };
+    const auto short_lists = std::count_if(rows.begin(), rows.end(), [&](const auto& row) {
+        return row.candidates < requested;
+    });
+    std::cout << "Mean Recall@C: " << mean(&RetrievalMetrics::recall_c)
+              << "\nMean ANN overlap@C: " << mean(&RetrievalMetrics::ann_overlap_c)
+              << "\nMean Recall@5 before: " << mean(&RetrievalMetrics::r5_before)
+              << "\nMean Recall@10 before: " << mean(&RetrievalMetrics::r10_before)
+              << "\nmAP@10 before: " << mean(&RetrievalMetrics::ap10_before)
+              << "\nMean search_ms: " << mean(&RetrievalMetrics::search_ms)
+              << "\nQueries with fewer than C candidates: " << short_lists
+              << " / " << rows.size() << '\n';
 }
 
 using Parameters = std::unordered_map<std::string, std::string>;
@@ -300,9 +334,12 @@ RetrievalOptions parse_retrieval_options(int argc, char* argv[]) {
     return options;
 }
 
-void run_retrieval(const RetrievalOptions& options) {
+std::vector<RetrievalMetrics> run_retrieval(const RetrievalOptions& options) {
     const auto path = options.output_dir / "pairs.tsv";
-    if (fs::exists(path)) throw std::runtime_error("pairs.tsv already exists. Choose a new -out");
+    const auto metrics_path = options.output_dir / "retrieval.tsv";
+    if (fs::exists(path) || fs::exists(metrics_path)) {
+        throw std::runtime_error("Retrieval output already exists. Choose a new -out");
+    }
     auto data = load_retrieval_data(options);
     std::cout << options.method << " " << options.representation
               << ", dimensions: " << data.queries.front().size()
@@ -311,6 +348,14 @@ void run_retrieval(const RetrievalOptions& options) {
 
     using Clock = std::chrono::steady_clock;
     using Milliseconds = std::chrono::duration<double, std::milli>;
+    // IVFPQ consumes the raw database during encoding. Keep only the exact
+    // Top-C reference lists, outside all index construction and search timers.
+    std::vector<std::vector<RankedResult>> references;
+    if (options.method != "exact") {
+        for (const auto& query : data.queries) {
+            references.push_back(exact_search(query, data.database, options.candidates));
+        }
+    }
     CachedIndex index;
     if (options.method == "ivfflat" || options.method == "ivfpq") {
         std::cout << "IVF training images: " << data.training.size() << '\n';
@@ -324,6 +369,10 @@ void run_retrieval(const RetrievalOptions& options) {
         std::cout << "index_build_ms: " << Milliseconds(Clock::now() - start).count() << '\n';
     }
     fs::create_directories(options.output_dir);
+    std::ofstream metrics(metrics_path);
+    if (!metrics) throw std::runtime_error("Cannot create " + metrics_path.string());
+    metrics << std::setprecision(std::numeric_limits<double>::max_digits10);
+    std::vector<RetrievalMetrics> rows;
     std::ofstream pairs(path);
     if (!pairs) throw std::runtime_error("Cannot create " + path.string());
 
@@ -331,14 +380,25 @@ void run_retrieval(const RetrievalOptions& options) {
         const auto start = Clock::now();
         const auto ranked = search_index(index, options, data.queries[q], data.database);
         const double search_ms = Milliseconds(Clock::now() - start).count();
+        std::vector<std::size_t> hits;
         for (std::size_t i = 0; i < ranked.size(); ++i) {
+            hits.push_back(ranked[i].index);
             pairs << data.query_ids[q] << '\t' << data.database_ids.at(ranked[i].index) << '\t' << i + 1 << '\n';
         }
+        const auto& relevant = data.relevant[q];
+        const double overlap = options.method == "exact" ? 1.0 : overlap_fraction(hits, references[q]);
+        rows.push_back({data.query_ids[q], hits.size(), recall_at_k(hits, relevant, options.candidates), overlap, recall_at_k(hits, relevant, 5), recall_at_k(hits, relevant, 10), precision_at_k(hits, relevant, 10), search_ms});
+        const auto& row = rows.back();
+        metrics << row.query_id << '\t' << row.candidates << '\t' << row.recall_c << '\t' << row.ann_overlap_c << '\t' << row.r5_before << '\t' << row.r10_before << '\t' << row.ap10_before << '\t' << row.search_ms << '\n';
         std::cout << data.query_ids[q] << " candidates: " << ranked.size() << ", search_ms: " << search_ms << '\n';
     }
     pairs.close();
+    metrics.close();
+    if (!metrics) throw std::runtime_error("Failed writing " + metrics_path.string());
     if (!pairs) throw std::runtime_error("Failed writing " + path.string());
     std::cout << "Initial ranking saved to " << path.string() << '\n';
+    print_summary(rows, options.candidates);
+    return rows;
 }
 
 } // namespace image_search
