@@ -168,10 +168,8 @@ void validate_geometry_outputs(
                                             homography[5]) / denominator;
                 check(std::hypot(projected_x - 22.0, projected_y - 3.0) < 1e-3,
                       "Estimated homography does not map the synthetic inlier");
-                if (row == 0) {
-                    check(inliers == 6,
-                          "Synthetic outliers must not be counted as inliers");
-                }
+                check(inliers == 6,
+                      "Synthetic outliers must not be counted as inliers");
             } else {
                 check(inliers == 0 && fields[4] == "NA",
                       "Failed RANSAC must have zero inliers and NA median error");
@@ -182,6 +180,50 @@ void validate_geometry_outputs(
             }
         }
         check(!std::getline(input, line), "Unexpected extra RANSAC row in " + filename);
+    }
+}
+
+struct ExpectedRankingRow {
+    std::string query_id;
+    std::string target_id;
+    int initial_rank;
+    int after_rank;
+    bool success;
+    int inliers;
+};
+
+void validate_reranked_outputs(
+    const fs::path& output,
+    const std::vector<ExpectedRankingRow>& expected) {
+    for (const std::string filename : {
+             "reranked-classic.tsv", "reranked-lg.tsv"}) {
+        std::ifstream input(output / filename);
+        check(input.is_open(), "Missing " + filename);
+        std::string line;
+        for (const auto& row : expected) {
+            check(static_cast<bool>(std::getline(input, line)),
+                  "Missing reranked row in " + filename);
+            const auto fields = split_tsv(line);
+            check(fields.size() == 7 &&
+                      fields[0] == row.query_id &&
+                      fields[1] == row.target_id &&
+                      std::stoi(fields[2]) == row.initial_rank &&
+                      std::stoi(fields[3]) == row.after_rank,
+                  "Reranked order or original rank is incorrect in " + filename);
+            check(fields[4] == (row.success ? "1" : "0") &&
+                      std::stoi(fields[5]) == row.inliers,
+                  "Reranked geometry fields are incorrect in " + filename);
+            if (row.success) {
+                check(std::isfinite(std::stod(fields[6])),
+                      "Valid candidate must retain its median error");
+            } else {
+                check(fields[6] == "NA",
+                      "Invalid candidate must have an undefined median error");
+            }
+        }
+        check(!std::getline(input, line),
+              "Reranked output contains an extra or duplicate target in " +
+                  filename);
     }
 }
 
@@ -273,12 +315,12 @@ int main(int argc, char** argv) {
         const auto pairs = temporary / "pairs.tsv";
         {
             std::ofstream file(pairs);
-            file << "v_bird/1\tv_bird/2\t0\n"
-                 << "v_bird/1\tv_bird/3\t1\n"
-                 << "v_bird/3\tv_bird/2\t2\n"
+            file << "v_bird/1\tv_bird/5\t4\n"
+                 << "v_bird/1\tv_bird/2\t0\n"
+                 << "v_bird/1\tv_bird/6\t5\n"
                  << "v_bird/1\tv_bird/4\t3\n"
-                 << "v_bird/1\tv_bird/5\t4\n"
-                 << "v_bird/1\tv_bird/6\t5\n";
+                 << "v_bird/1\tv_bird/3\t1\n"
+                 << "v_bird/3\tv_bird/2\t2\n";
             check(static_cast<bool>(file), "Could not write test pairs.tsv");
         }
 
@@ -323,16 +365,24 @@ int main(int argc, char** argv) {
               }),
               "match_cache failed its batch validation");
         const std::vector<std::pair<std::string, std::string>> explicit_pairs{
-            {"v_bird/1", "v_bird/2"},
-            {"v_bird/1", "v_bird/3"},
-            {"v_bird/3", "v_bird/2"},
-            {"v_bird/1", "v_bird/4"},
             {"v_bird/1", "v_bird/5"},
-            {"v_bird/1", "v_bird/6"}
+            {"v_bird/1", "v_bird/2"},
+            {"v_bird/1", "v_bird/6"},
+            {"v_bird/1", "v_bird/4"},
+            {"v_bird/1", "v_bird/3"},
+            {"v_bird/3", "v_bird/2"}
         };
-        validate_outputs(output, explicit_pairs, {8, 0, 0, 3, 4, 0});
+        validate_outputs(output, explicit_pairs, {4, 8, 0, 3, 0, 0});
         validate_geometry_outputs(
-            output, explicit_pairs, {true, false, false, false, false, false});
+            output, explicit_pairs, {false, true, false, false, false, false});
+        validate_reranked_outputs(output, {
+            {"v_bird/1", "v_bird/2", 0, 1, true, 6},
+            {"v_bird/1", "v_bird/3", 1, 2, false, 0},
+            {"v_bird/1", "v_bird/4", 3, 3, false, 0},
+            {"v_bird/1", "v_bird/5", 4, 4, false, 0},
+            {"v_bird/1", "v_bird/6", 5, 5, false, 0},
+            {"v_bird/3", "v_bird/2", 2, 1, false, 0}
+        });
         std::ifstream marker_file(marker);
         std::string calls;
         marker_file >> calls;
@@ -382,6 +432,13 @@ int main(int argc, char** argv) {
         validate_outputs(fixed_output, fixed_pairs, {8, 0, 3, 4, 0});
         validate_geometry_outputs(
             fixed_output, fixed_pairs, {true, false, false, false, false});
+        validate_reranked_outputs(fixed_output, {
+            {"v_bird/1", "v_bird/2", 1, 1, true, 6},
+            {"v_bird/1", "v_bird/3", 2, 2, false, 0},
+            {"v_bird/1", "v_bird/4", 3, 3, false, 0},
+            {"v_bird/1", "v_bird/5", 4, 4, false, 0},
+            {"v_bird/1", "v_bird/6", 5, 5, false, 0}
+        });
         std::ifstream generated_pairs(fixed_output / "pairs.tsv");
         std::string pair_line;
         for (std::size_t index = 0; index < fixed_pairs.size(); ++index) {

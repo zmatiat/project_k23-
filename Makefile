@@ -61,7 +61,7 @@ $(PAIR_TARGET): $(PAIR_SRC)
 	-DIMAGE_SEARCH_SOURCE_DIR=\"$(CURDIR)\" $(PAIR_SRC) -o $(PAIR_TARGET) $(OPENCV_LIBS)
 
 MATCH_SRC = src/cache_match.cpp src/dataset.cpp src/sift_matching.cpp \
-src/homography.cpp src/ransac.cpp src/image_manifest.cpp \
+src/homography.cpp src/ransac.cpp src/reranking.cpp src/image_manifest.cpp \
 src/local_feature_reader.cpp
 
 $(MATCH_TARGET): $(MATCH_SRC)

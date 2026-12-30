@@ -102,6 +102,7 @@ add_executable(match_cache
     src/sift_matching.cpp
     src/homography.cpp
     src/ransac.cpp
+    src/reranking.cpp
     src/image_manifest.cpp
     src/local_feature_reader.cpp
 )

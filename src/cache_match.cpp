@@ -1,6 +1,7 @@
 #include "image_search/dataset.hpp"
 #include "image_search/local_feature_reader.hpp"
 #include "image_search/ransac.hpp"
+#include "image_search/reranking.hpp"
 #include "image_search/sift_matching.hpp"
 
 #include <algorithm>
@@ -13,12 +14,14 @@
 #include <fstream>
 #include <iomanip>
 #include <iostream>
+#include <limits>
 #include <optional>
 #include <spawn.h>
 #include <stdexcept>
 #include <string>
 #include <sys/wait.h>
 #include <unordered_map>
+#include <unordered_set>
 #include <unistd.h>
 #include <vector>
 
@@ -30,7 +33,7 @@ namespace {
 struct Pair {
     std::string query_id;
     std::string target_id;
-    std::size_t rank = 0;
+    int rank = 0;
 };
 
 struct RansacOptions {
@@ -56,15 +59,24 @@ struct Options {
 };
 
 struct MatchRow {
-    std::string query_id;
-    std::string target_id;
+    // Keep the retrieval pair and rank attached to matches for later tie breaking 
+    Pair pair;
     std::vector<image_search::PointMatch> matches;
     double match_ms = 0.0;
 };
 
 struct VerificationRow {
+    // Carry pair identity and matcher timing alongside its ransac result
+    Pair pair;
+    std::size_t match_count = 0;
+    double match_ms = 0.0;
     image_search::RansacResult result;
     double ransac_ms = 0.0;
+};
+
+struct QueryGroup {
+    std::string query_id;
+    std::vector<std::size_t> row_indices;
 };
 
 void require(bool condition, const std::string& message) {
@@ -206,12 +218,20 @@ std::vector<Pair> read_pairs(const fs::path& path) {
                     " must contain query_id, target_id, rank");
         const auto rank = parse_integer<long long>(
             fields[2], "rank in pairs.tsv line " + std::to_string(line_number));
-        require(rank >= 0, "Negative rank in pairs.tsv line " +
-                               std::to_string(line_number));
-        pairs.push_back({fields[0], fields[1], static_cast<std::size_t>(rank)});
+        require(rank >= 0 && rank <= std::numeric_limits<int>::max(),
+                "Rank outside supported range in pairs.tsv line " +
+                    std::to_string(line_number));
+        pairs.push_back({fields[0], fields[1], static_cast<int>(rank)});
     }
     require(!input.bad(), "Error reading pairs file: " + path.string());
     require(!pairs.empty(), "Pairs file contains no pairs: " + path.string());
+
+    std::unordered_map<std::string, std::unordered_set<std::string>> targets_by_query;
+    for (const auto& pair : pairs) {
+        require(targets_by_query[pair.query_id].insert(pair.target_id).second,
+                "Duplicate target " + pair.target_id + " for query " +
+                    pair.query_id + " in pairs.tsv");
+    }
     return pairs;
 }
 // for every sequence in the requested split create five pairs with the first image as query and the remaining five images as targets
@@ -230,7 +250,7 @@ std::vector<Pair> make_fixed_pairs(const Options& options) {
         require(sequence->images.size() == 6,
                 "Expected six images in fixed-mode sequence " + sequence->name);
         const std::string query_id = sequence->name + "/1";
-        for (std::size_t image = 2; image <= 6; ++image) {
+        for (int image = 2; image <= 6; ++image) {
             pairs.push_back(
                 {query_id, sequence->name + "/" + std::to_string(image), image - 1});
         }
@@ -313,7 +333,7 @@ std::vector<MatchRow> read_match_file(
 
         const auto& query = get_features(features, pair.query_id);
         const auto& target = get_features(features, pair.target_id);
-        MatchRow parsed{pair.query_id, pair.target_id, {}, match_ms};
+        MatchRow parsed{pair, {}, match_ms};
         parsed.matches.reserve(count);
         for (std::size_t match = 0; match < count; ++match) {
             const auto query_index =
@@ -353,7 +373,8 @@ std::vector<VerificationRow> verify_matches(
                                       .count();
         require(std::isfinite(elapsed_ms) && elapsed_ms >= 0.0,
                 "RANSAC produced an invalid elapsed time");
-        results.push_back({std::move(result), elapsed_ms});
+        results.push_back({row.pair, row.matches.size(), row.match_ms,
+                           std::move(result), elapsed_ms});
     }
     return results;
 }
@@ -366,9 +387,9 @@ void write_verification_file(
     std::ofstream output(path, std::ios::trunc);
     require(output.is_open(), "Cannot create RANSAC output: " + path.string());
     for (std::size_t i = 0; i < matches.size(); ++i) {
-        const auto& row = matches[i];
         const auto& verification = verifications[i];
-        output << row.query_id << '\t' << row.target_id << '\t'
+        output << verification.pair.query_id << '\t'
+               << verification.pair.target_id << '\t'
                << (verification.result.success ? 1 : 0) << '\t'
                << verification.result.inliers_count << '\t';
         if (verification.result.success) {
@@ -376,7 +397,7 @@ void write_verification_file(
         } else {
             output << "NA";
         }
-        output << '\t' << std::setprecision(9) << row.match_ms << '\t'
+        output << '\t' << std::setprecision(9) << verification.match_ms << '\t'
                << verification.ransac_ms;
         if (verification.result.success) {
             for (double value : verification.result.H.val) {
@@ -390,6 +411,119 @@ void write_verification_file(
         output << '\n';
         require(static_cast<bool>(output),
                 "Failed writing RANSAC output: " + path.string());
+    }
+}
+
+std::vector<QueryGroup> group_candidates(
+    const std::vector<VerificationRow>& rows) {
+    // Store row indices so each querys original targets remain addressable after sorting
+    std::vector<QueryGroup> groups;
+    std::unordered_map<std::string, std::size_t> group_index;
+    for (std::size_t row = 0; row < rows.size(); ++row) {
+        const auto& query_id = rows[row].pair.query_id;
+        auto [found, inserted] = group_index.emplace(query_id, groups.size());
+        if (inserted) {
+            groups.push_back({query_id, {}});
+        }
+        groups[found->second].row_indices.push_back(row);
+    }
+    return groups;
+}
+
+std::vector<std::vector<std::size_t>> rerank_candidates(
+    const std::vector<VerificationRow>& rows,
+    const std::vector<QueryGroup>& groups) {
+    require(rows.size() <=
+                static_cast<std::size_t>(std::numeric_limits<int>::max()),
+            "Too many candidate rows to rerank");
+    std::vector<std::vector<std::size_t>> order_by_group;
+    order_by_group.reserve(groups.size());
+
+    for (const auto& group : groups) {
+        std::vector<image_search::CandidateResult> candidates;
+        candidates.reserve(group.row_indices.size());
+        std::unordered_set<std::string> original_targets;
+        for (const std::size_t row_index : group.row_indices) {
+            require(row_index < rows.size(), "Invalid input candidate row index");
+            const auto& row = rows[row_index];
+            require(row.pair.query_id == group.query_id,
+                    "Candidate row belongs to the wrong query group");
+            require(original_targets.insert(row.pair.target_id).second,
+                    "Duplicate target in query group " + group.query_id);
+            require(row.match_count <=
+                        static_cast<std::size_t>(std::numeric_limits<int>::max()),
+                    "Too many matches to rerank for " + row.pair.target_id);
+            candidates.push_back({
+                // CandidateResult uses an integer ID, map it back to this row after sorting
+                static_cast<int>(row_index),
+                row.pair.rank,
+                static_cast<int>(row.match_count),
+                row.result.success ? row.result.inliers_count : 0,
+                row.result.success ? row.result.median_error
+                                   : std::numeric_limits<double>::max(),
+                row.result.success
+            });
+        }
+
+        image_search::sort_candidates(candidates);
+
+        require(candidates.size() == group.row_indices.size(),
+                "Reranking changed the number of candidates for " +
+                    group.query_id);
+        std::unordered_set<std::string> reranked_targets;
+        std::vector<std::size_t> order;
+        order.reserve(candidates.size());
+        for (const auto& candidate : candidates) {
+            require(candidate.image_id >= 0 &&
+                        static_cast<std::size_t>(candidate.image_id) < rows.size(),
+                    "Reranking returned an invalid candidate mapping");
+            const auto row_index = static_cast<std::size_t>(candidate.image_id);
+            const auto& row = rows[row_index];
+            require(row.pair.query_id == group.query_id &&
+                        row.pair.rank == candidate.initial_rank,
+                    "Reranking lost the original rank or query mapping");
+            require(reranked_targets.insert(row.pair.target_id).second,
+                    "Reranking duplicated target " + row.pair.target_id);
+            order.push_back(row_index);
+        }
+        require(reranked_targets == original_targets,
+                "Reranking changed the candidate targets for " + group.query_id);
+        //validate a true permutation not just a correctly sized ranking
+        order_by_group.push_back(std::move(order));
+    }
+    return order_by_group;
+}
+
+void write_reranked_file(
+    const fs::path& path, const std::vector<QueryGroup>& groups,
+    const std::vector<std::vector<std::size_t>>& order_by_group,
+    const std::vector<VerificationRow>& rows) {
+    require(groups.size() == order_by_group.size(),
+            "Query and reranked group counts differ");
+    std::ofstream output(path, std::ios::trunc);
+    require(output.is_open(), "Cannot create reranked output: " + path.string());
+    for (std::size_t group_index = 0; group_index < groups.size(); ++group_index) {
+        const auto& order = order_by_group[group_index];
+        for (std::size_t after_rank = 0; after_rank < order.size(); ++after_rank) {
+            require(order[after_rank] < rows.size(),
+                    "Invalid candidate index in reranked output");
+            const auto& row = rows[order[after_rank]];
+            require(row.pair.query_id == groups[group_index].query_id,
+                    "Reranked output contains a candidate from another query");
+            // Retain input rank and emit the new rank (1-based) for later result serialization
+            output << row.pair.query_id << '\t' << row.pair.target_id << '\t'
+                   << row.pair.rank << '\t' << after_rank + 1 << '\t'
+                   << (row.result.success ? 1 : 0) << '\t'
+                   << (row.result.success ? row.result.inliers_count : 0) << '\t';
+            if (row.result.success) {
+                output << std::setprecision(9) << row.result.median_error;
+            } else {
+                output << "NA";
+            }
+            output << '\n';
+            require(static_cast<bool>(output),
+                    "Failed writing reranked output: " + path.string());
+        }
     }
 }
 
@@ -474,6 +608,35 @@ void run_batch(const Options& options) {
                             classic_rows, classic_verifications);
     write_verification_file(options.output / "ransac-lg.tsv",
                             lightglue_rows, lightglue_verifications);
+    // rank each matchers copy of the same query/target/rank groups independently
+    const auto classic_groups = group_candidates(classic_verifications);
+    const auto lightglue_groups = group_candidates(lightglue_verifications);
+    require(classic_groups.size() == lightglue_groups.size(),
+            "Matcher query group counts differ");
+    for (std::size_t group = 0; group < classic_groups.size(); ++group) {
+        require(classic_groups[group].query_id == lightglue_groups[group].query_id &&
+                    classic_groups[group].row_indices.size() ==
+                        lightglue_groups[group].row_indices.size(),
+                "Matcher candidate groups differ");
+        for (std::size_t candidate = 0;
+             candidate < classic_groups[group].row_indices.size(); ++candidate) {
+            const auto& classic_pair =
+                classic_verifications[classic_groups[group].row_indices[candidate]].pair;
+            const auto& lightglue_pair =
+                lightglue_verifications[lightglue_groups[group].row_indices[candidate]].pair;
+            require(classic_pair.target_id == lightglue_pair.target_id &&
+                        classic_pair.rank == lightglue_pair.rank,
+                    "Matchers do not share the same original candidate list");
+        }
+    }
+    const auto classic_order =
+        rerank_candidates(classic_verifications, classic_groups);
+    const auto lightglue_order =
+        rerank_candidates(lightglue_verifications, lightglue_groups);
+    write_reranked_file(options.output / "reranked-classic.tsv",
+                        classic_groups, classic_order, classic_verifications);
+    write_reranked_file(options.output / "reranked-lg.tsv",
+                        lightglue_groups, lightglue_order, lightglue_verifications);
 
     const auto classic_successes = std::count_if(
         classic_verifications.begin(), classic_verifications.end(),
