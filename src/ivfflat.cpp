@@ -130,10 +130,8 @@ std::vector<std::size_t> find_nearest_clusters(const std::vector<double>& query,
         double distance = euclidean_distance(query, center);
         distances.push_back({distance, static_cast<std::size_t>(c)});
     }
-    std::sort(distances.begin(), distances.end(), [](const auto& a, const auto& b) {
-        return a.first < b.first;
-    }
-    );
+    // Break equal distances by cluster ID.
+    std::sort(distances.begin(), distances.end());
 
     std::vector<std::size_t> nearest_clusters;
 
@@ -169,6 +167,7 @@ std::vector<RankedResult> rank_ivfflat_candidates(const std::vector<double>& que
         results.push_back({candidate_index, distance});
     }
     std::sort(results.begin(), results.end(), [](const RankedResult& a, const RankedResult& b) {
+        if (a.distance == b.distance) return a.index < b.index;
         return a.distance < b.distance;
     });
     if (results.size() > top_k) {

@@ -1,8 +1,12 @@
 #include "image_search/retrieval.hpp"
 #include "image_search/dataset.hpp"
 #include "image_search/exact_search.hpp"
+#include "image_search/index_cache.hpp"
+#include "image_search/ivfflat.hpp"
+#include "image_search/kmeans.hpp"
 #include "image_search/local_feature_reader.hpp"
 
+#include <algorithm>
 #include <bit>
 #include <charconv>
 #include <chrono>
@@ -10,6 +14,7 @@
 #include <fstream>
 #include <iostream>
 #include <limits>
+#include <memory>
 #include <stdexcept>
 #include <unordered_map>
 #include <unordered_set>
@@ -70,6 +75,7 @@ Vectors read_vectors(const fs::path& path, std::size_t count, std::size_t dimens
 }
 
 struct RetrievalData {
+    Vectors training;
     std::vector<std::string> query_ids;
     Vectors queries;
     std::vector<std::string> database_ids;
@@ -91,18 +97,23 @@ RetrievalData load_retrieval_data(const RetrievalOptions& options) {
     }
 
     RetrievalData data;
+    const bool needs_training = options.method == "ivfflat" || options.method == "ivfpq";
     const auto selected = options.split == "validation" ? DatasetType::Validation : DatasetType::Test;
     std::unordered_set<std::string> seen;
     for (const auto& sequence : split.all()) {
         if (!seen.insert(sequence.name).second || sequence.name == "mirflickr") {
             throw std::runtime_error("Duplicate or reserved sequence: " + sequence.name);
         }
-        if (sequence.type != selected) continue;
+        const bool train = sequence.type == DatasetType::Train;
+        if (sequence.type != selected && !(train && needs_training)) continue;
         for (int view = 1; view <= 6; ++view) {
             const auto id = sequence.name + "/" + std::to_string(view);
             const auto entry = index.find(id);
             if (entry == index.end()) throw std::runtime_error("Missing cached image: " + id);
-            if (view == 1) {
+            if (train) {
+                // All six views contribute to training, including I1.
+                data.training.push_back(std::move(vectors[entry->second]));
+            } else if (view == 1) {
                 data.query_ids.push_back(id);
                 data.queries.push_back(std::move(vectors[entry->second]));
             } else {
@@ -123,15 +134,136 @@ RetrievalData load_retrieval_data(const RetrievalOptions& options) {
     return data;
 }
 
+// Learn both coarse centroids and PQ residual codebooks exclusively on training images.
+void train_ivf(CachedIndex& index, Vectors training, const RetrievalOptions& options) {
+    if (training.size() < static_cast<std::size_t>(options.clusters)) {
+        throw std::invalid_argument("Too few training images for -kclusters");
+    }
+    const int dims = static_cast<int>(training.front().size());
+    const bool pq = options.method == "ivfpq";
+    if (pq && dims % options.subspaces != 0) {
+        throw std::invalid_argument("-m must divide the representation dimension");
+    }
+    if (pq && training.size() < (1u << options.nbits)) {
+        throw std::invalid_argument("Too few training images for 2^nbits PQ centroids");
+    }
+    cv::Mat samples(static_cast<int>(training.size()), dims, CV_32F);
+    for (int i = 0; i < samples.rows; ++i) {
+        std::copy(training[i].begin(), training[i].end(), samples.ptr<float>(i));
+    }
+    index.ivf_centers = train_kmeans(samples, options.clusters, options.seed, 50);
+    if (pq) {
+        const auto lists = build_inverted_lists(training, index.ivf_centers);
+        const auto residuals = build_ivfpq_residuals(std::move(training), index.ivf_centers, lists);
+        index.pq_codebooks = train_pq_codebooks(residuals, options.subspaces,
+                                                1 << options.nbits, options.seed);
+    }
+}
+
+void build_index(CachedIndex& index, Vectors& database, const RetrievalOptions& options) {
+    const int dims = static_cast<int>(database.front().size());
+    if (options.method == "lsh") {
+        index.lsh = std::make_unique<LSH>(options.k, options.tables, options.width,
+                                          dims, database.size(), options.seed);
+        index.lsh->build(database);
+    } else if (options.method == "hypercube") {
+        index.hypercube = std::make_unique<Hypercube>(options.k, options.width, dims, options.seed);
+        index.hypercube->build(database);
+    } else {
+        index.inverted_lists = build_inverted_lists(database, index.ivf_centers);
+        if (options.method == "ivfpq") {
+            // Reuse the database buffer for residuals and retain only the packed codes.
+            const auto residuals = build_ivfpq_residuals(std::move(database), index.ivf_centers,
+                                                         index.inverted_lists);
+            index.pq_codes = encode_pq_database(residuals, index.pq_codebooks, options.nbits);
+        }
+    }
+}
+
+std::vector<RankedResult> search_index(const CachedIndex& index, const RetrievalOptions& options,
+                                       const std::vector<double>& query, const Vectors& database) {
+    const auto count = options.candidates;
+    if (options.method == "exact") return exact_search(query, database, count);
+    if (options.method == "ivfflat") {
+        return ivfflat_search(query, database, index.ivf_centers, index.inverted_lists,
+                              options.nprobe, count);
+    }
+    if (options.method == "ivfpq") {
+        return ivfpq_search(query, index.pq_codes, index.ivf_centers, index.inverted_lists,
+                            index.pq_codebooks, options.nprobe, count);
+    }
+    const auto hits = index.lsh
+        ? index.lsh->search(query, database, count)
+        : index.hypercube->search(query, database, options.max_vectors, options.probes, count);
+    std::vector<RankedResult> ranked;
+    ranked.reserve(hits.size());
+    for (const auto& [id, distance] : hits) {
+        ranked.push_back({static_cast<std::size_t>(id), distance});
+    }
+    return ranked;
+}
+
+using Parameters = std::unordered_map<std::string, std::string>;
+
+void parse_index_options(RetrievalOptions& options, Parameters& params) {
+    auto take = [&](const std::string& flag) {
+        auto entry = params.extract(flag);
+        if (!entry) throw std::invalid_argument("Required for " + options.method + ": " + flag);
+        return std::string(entry.mapped());
+    };
+    auto positive = [&](const std::string& flag) {
+        const auto n = parse_count(flag, take(flag));
+        if (n == 0 || n > std::numeric_limits<int>::max()) {
+            throw std::invalid_argument("Expected a positive integer for " + flag);
+        }
+        return static_cast<int>(n);
+    };
+    if (options.method == "lsh" || options.method == "hypercube") {
+        options.k = positive("-k");
+        const auto width = take("-w");
+        const auto end = width.data() + width.size();
+        const auto result = std::from_chars(width.data(), end, options.width);
+        if (result.ec != std::errc{} || result.ptr != end ||
+            !std::isfinite(options.width) || options.width <= 0) {
+            throw std::invalid_argument("Expected a finite positive -w");
+        }
+        if (options.method == "lsh") {
+            options.tables = positive("-L");
+        } else {
+            if (options.k >= 31) throw std::invalid_argument("Hypercube needs -k < 31");
+            options.probes = positive("-probes");
+            options.max_vectors = positive("-M");
+        }
+    } else if (options.method == "ivfflat" || options.method == "ivfpq") {
+        options.clusters = positive("-kclusters");
+        options.nprobe = positive("-nprobe");
+        if (options.nprobe > options.clusters) {
+            throw std::invalid_argument("-nprobe exceeds -kclusters");
+        }
+        if (options.method == "ivfpq") {
+            options.subspaces = positive("-m");
+            options.nbits = positive("-nbits");
+            if (options.nbits > 8) throw std::invalid_argument("PQ supports 1..8 bits");
+        }
+    }
+    if (!params.empty()) throw std::invalid_argument("Unexpected option: " + params.begin()->first);
+}
+
 } // namespace
 
 RetrievalOptions parse_retrieval_options(int argc, char* argv[]) {
     RetrievalOptions options;
+    Parameters params;
     std::unordered_set<std::string> seen;
     for (int i = 2; i < argc; ++i) {
         const std::string flag = argv[i];
         if (!seen.insert(flag).second) throw std::invalid_argument("Duplicate option: " + flag);
-        if (flag == "-exact") continue;
+        if (flag == "-exact" || flag == "-lsh" || flag == "-hypercube" ||
+            flag == "-ivfflat" || flag == "-ivfpq") {
+            if (!options.method.empty()) throw std::invalid_argument("Choose only one method");
+            options.method = flag.substr(1);
+            continue;
+        }
         if (++i >= argc || argv[i][0] == '-' || argv[i][0] == '\0') {
             throw std::invalid_argument("Missing value for " + flag);
         }
@@ -143,13 +275,19 @@ RetrievalOptions parse_retrieval_options(int argc, char* argv[]) {
         else if (flag == "-repr") options.representation = value;
         else if (flag == "-D") options.distractors = parse_count(flag, value);
         else if (flag == "-C") options.candidates = parse_count(flag, value);
-        else if (flag == "-mode") {
+        else if (flag == "-seed") {
+            const auto seed = parse_count(flag, value);
+            if (seed > std::numeric_limits<unsigned>::max()) throw std::invalid_argument("Invalid seed");
+            options.seed = static_cast<unsigned>(seed);
+        } else if (flag == "-mode") {
             if (value != "retrieval") throw std::invalid_argument("Expected -mode retrieval");
         } else {
-            throw std::invalid_argument("Unsupported retrieval option: " + flag);
+            params.emplace(flag, value);
         }
     }
-    for (const auto* flag : {"-cache", "-split", "-out", "-set", "-repr", "-D", "-exact"}) {
+    if (options.method.empty()) throw std::invalid_argument("Missing retrieval method");
+    parse_index_options(options, params);
+    for (const auto* flag : {"-cache", "-split", "-out", "-set", "-repr", "-D"}) {
         if (!seen.contains(flag)) throw std::invalid_argument(std::string("Required: ") + flag);
     }
     if (options.split != "validation" && options.split != "test") {
@@ -163,19 +301,36 @@ RetrievalOptions parse_retrieval_options(int argc, char* argv[]) {
 }
 
 void run_retrieval(const RetrievalOptions& options) {
-    const auto data = load_retrieval_data(options);
-    fs::create_directories(options.output_dir);
     const auto path = options.output_dir / "pairs.tsv";
     if (fs::exists(path)) throw std::runtime_error("pairs.tsv already exists. Choose a new -out");
+    auto data = load_retrieval_data(options);
+    std::cout << options.method << " " << options.representation
+              << ", dimensions: " << data.queries.front().size()
+              << ", queries: " << data.queries.size() << ", database: " << data.database.size()
+              << ", distractors: " << data.distractors << "/" << options.distractors << '\n';
+
+    using Clock = std::chrono::steady_clock;
+    using Milliseconds = std::chrono::duration<double, std::milli>;
+    CachedIndex index;
+    if (options.method == "ivfflat" || options.method == "ivfpq") {
+        std::cout << "IVF training images: " << data.training.size() << '\n';
+        const auto start = Clock::now();
+        train_ivf(index, std::move(data.training), options);
+        std::cout << "training_ms: " << Milliseconds(Clock::now() - start).count() << '\n';
+    }
+    if (options.method != "exact") {
+        const auto start = Clock::now();
+        build_index(index, data.database, options);
+        std::cout << "index_build_ms: " << Milliseconds(Clock::now() - start).count() << '\n';
+    }
+    fs::create_directories(options.output_dir);
     std::ofstream pairs(path);
     if (!pairs) throw std::runtime_error("Cannot create " + path.string());
-    std::cout << "Exact " << options.representation << ", dimensions: " << data.queries.front().size() << ", queries: " << data.queries.size() << ", database: " << data.database.size() << ", distractors: " << data.distractors << "/" << options.distractors << '\n';
 
     for (std::size_t q = 0; q < data.queries.size(); ++q) {
-        const auto start = std::chrono::steady_clock::now();
-        const auto ranked = exact_search(data.queries[q], data.database, options.candidates);
-        const auto elapsed = std::chrono::steady_clock::now() - start;
-        const double search_ms = std::chrono::duration<double, std::milli>(elapsed).count();
+        const auto start = Clock::now();
+        const auto ranked = search_index(index, options, data.queries[q], data.database);
+        const double search_ms = Milliseconds(Clock::now() - start).count();
         for (std::size_t i = 0; i < ranked.size(); ++i) {
             pairs << data.query_ids[q] << '\t' << data.database_ids.at(ranked[i].index) << '\t' << i + 1 << '\n';
         }
