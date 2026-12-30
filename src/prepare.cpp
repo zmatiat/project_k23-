@@ -53,14 +53,6 @@ bool append_local_image( LocalFeatureWriter& writer, const std::string& id, cons
         return false;
     }
 
-    // Enforce the requested keypoint limit.
-    // Keep keypoints and descriptors aligned.
-    if (features.descriptors.rows > max_keypoints) {
-        features.keypoints.resize(max_keypoints);
-
-        features.descriptors = features.descriptors.rowRange(0, max_keypoints);
-    }
-
     // Store the original image dimensions and features.
     writer.append_image(id, path, image.size(), features);
 

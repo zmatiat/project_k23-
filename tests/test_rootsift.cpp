@@ -2,6 +2,7 @@
 #include "image_search/sift_extract.hpp"
 
 #include <opencv2/opencv.hpp>
+#include <algorithm>
 #include <cmath>
 #include <iostream>
 #include <stdexcept>
@@ -16,14 +17,12 @@ void check(bool condition, const std::string& message) {
     }
 }
 
-void test_rootsift() {
+void test_rootsift(int max_keypoints) {
     // Create a reproducible image with enough texture
     // to produce SIFT keypoints.
     cv::Mat image(320, 320, CV_8UC1);
     cv::RNG rng(12345);
     rng.fill(image, cv::RNG::UNIFORM, 0, 256);
-
-    constexpr int max_keypoints = 40;
 
     // Run our RootSIFT implementation.
     auto features = extract_rootsift_features(
@@ -34,7 +33,7 @@ void test_rootsift() {
           "No RootSIFT descriptors detected");
 
     // TEST 1: Maximum number of keypoints.
-    check(features.keypoints.size() <= max_keypoints,
+    check(features.descriptors.rows <= max_keypoints,
           "Too many keypoints");
 
     // TEST 2: Correct descriptor dimensions and type.
@@ -78,19 +77,29 @@ void test_rootsift() {
         raw_keypoints, raw_descriptors
     );
 
-    int expected_row = 0;
-
+    // Compare against the strongest detections, breaking ties by original order.
+    std::vector<int> expected_indices;
     for (int i = 0; i < raw_descriptors.rows; ++i) {
+        if (cv::countNonZero(raw_descriptors.row(i)) > 0) {
+            expected_indices.push_back(i);
+        }
+    }
+    if (raw_descriptors.rows > max_keypoints) {
+        std::stable_sort(expected_indices.begin(), expected_indices.end(), [&](int a, int b) {
+            return raw_keypoints[a].response > raw_keypoints[b].response;
+        });
+        if (expected_indices.size() > static_cast<size_t>(max_keypoints)) {
+            expected_indices.resize(max_keypoints);
+        }
+    }
+
+    int expected_row = 0;
+    for (int i : expected_indices) {
         const float* raw = raw_descriptors.ptr<float>(i);
 
         double sum = 0.0;
         for (int j = 0; j < 128; ++j) {
             sum += raw[j];
-        }
-
-        // Zero descriptors must be discarded.
-        if (sum == 0.0) {
-            continue;
         }
 
         check(expected_row < features.descriptors.rows,
@@ -177,7 +186,8 @@ void test_no_features() {
 
 int main() {
     try {
-        test_rootsift();
+        test_rootsift(40);
+        test_rootsift(1); // The strongest detection can have multiple orientations.
         test_empty_image();
         test_invalid_keypoint_limit();
         test_no_features();

@@ -1,3 +1,5 @@
+#include <algorithm>
+#include <numeric>
 #include <stdexcept>
 #include "image_search/sift_extract.hpp"
 #include <filesystem>
@@ -52,7 +54,7 @@ SiftFeatures extract_rootsift_features(const cv::Mat& image, int max_keypoints) 
 
     SiftFeatures features;
 
-    // Extract at most max_keypoints SIFT features.
+    // OpenCV may return extra keypoints tied at the response threshold.
     auto sift = cv::SIFT::create(max_keypoints);
 
     sift ->detectAndCompute(image, cv::noArray(), features.keypoints, features.descriptors);
@@ -70,8 +72,16 @@ SiftFeatures extract_rootsift_features(const cv::Mat& image, int max_keypoints) 
     std::vector<cv::KeyPoint> valid_keypoints;
     valid_keypoints.reserve(features.keypoints.size());
 
-    // Convert every SIFT descriptor to a RootSIFT descriptor.
-    for (int i = 0; i < features.descriptors.rows; ++i) {
+    // Select by response only on overflow. Keep OpenCV's order for ties.
+    std::vector<int> indices(features.descriptors.rows);
+    std::iota(indices.begin(), indices.end(), 0);
+    if (features.descriptors.rows > max_keypoints) {
+        std::stable_sort(indices.begin(), indices.end(), [&](int a, int b) {
+            return features.keypoints[a].response > features.keypoints[b].response;
+        });
+    }
+
+    for (int i : indices) {
         const float* d = features.descriptors.ptr<float>(i);
 
         double sum = 0.0;
@@ -97,6 +107,9 @@ SiftFeatures extract_rootsift_features(const cv::Mat& image, int max_keypoints) 
 
         rootsift_descriptors.push_back(root);
         valid_keypoints.push_back(features.keypoints[i]);
+        if (rootsift_descriptors.rows == max_keypoints) {
+            break;
+        }
     }
 
     // Keep descriptors and keypoints aligned.
