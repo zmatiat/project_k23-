@@ -42,7 +42,8 @@ src/local_feature_writer.cpp \
 src/local_feature_reader.cpp \
 src/bovw_vocabulary.cpp \
 src/bovw_encoding.cpp \
-src/prepare.cpp
+src/prepare.cpp \
+src/retrieval.cpp
 
 
 OBJ = $(SRC:.cpp=.o)

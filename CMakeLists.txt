@@ -17,6 +17,7 @@ add_compile_definitions(EIGEN_DONT_PARALLELIZE)
 add_executable(verify
     src/main.cpp
     src/prepare.cpp
+    src/retrieval.cpp
     src/dataset.cpp
     src/sift_extract.cpp
     src/sift_feature_cache.cpp
