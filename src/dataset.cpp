@@ -27,8 +27,13 @@ namespace{
 }
 
 
-Dataset::Dataset(const std::filesystem::path& hpatches_root,
-                 const std::filesystem::path& split_file) {
+Dataset::Dataset(const std::filesystem::path& hpatches_root, const std::filesystem::path& split_file) : Dataset(split_file) {
+    for (auto& seq : sequences_) {
+        scan_sequence(hpatches_root, seq.name, seq);
+    }
+}
+
+Dataset::Dataset(const std::filesystem::path& split_file) {
     std::ifstream file(split_file);
     if (!file.is_open()) {
         throw std::runtime_error("Cannot open split file: " + split_file.string());
@@ -54,9 +59,9 @@ Dataset::Dataset(const std::filesystem::path& hpatches_root,
         Sequence seq;
         seq.name = name;
         seq.type = parse_type(type_str);
-        scan_sequence(hpatches_root, name, seq);  //fill images
         sequences_.push_back(std::move(seq));
     }
+    if (file.bad()) throw std::runtime_error("Cannot read split: " + split_file.string());
 } 
     
 

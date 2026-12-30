@@ -11,6 +11,8 @@ namespace image_search {
         }
 
         std::sort(results.begin(), results.end(), [](const RankedResult& a, const RankedResult& b) {
+            // Break ties by the fixed database order, including at the Top-C cutoff.
+            if (a.distance == b.distance) return a.index < b.index;
             return a.distance < b.distance;
         });
     if (results.size() > top_k) {

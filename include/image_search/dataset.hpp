@@ -22,6 +22,8 @@ struct Sequence {
 
 class Dataset {
 public: 
+    // Cached retrieval needs sequence names and splits only.
+    explicit Dataset(const std::filesystem::path& split_file);
     Dataset(const std::filesystem::path& hpatches_root,
             const std::filesystem::path& split_file);
 
