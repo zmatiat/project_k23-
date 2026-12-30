@@ -303,7 +303,7 @@ void run_prepare(const PrepareOptions& options) {
     if (!std::filesystem::is_regular_file(script)) {
         throw std::runtime_error("Cannot find " + script.string());
     }
-    
+
     // Read the split and locate all HPatches sequences.
     const Dataset dataset(options.hpatches_root, options.split_file);
 
@@ -323,7 +323,10 @@ void run_prepare(const PrepareOptions& options) {
 
     std::cout << "BoVW vectors: " << reader.rows().size() << ", dimensions: " << centers.rows << '\n';
 
-    // DINO extraction will be added in step 9.6.
+    // Extract DINO embeddings for all cached images.
+    run_dino(options, reader.rows().size(), script);
+
+    std::cout << "Preparation complete.\n";
 }
 
 } // namespace image_search
