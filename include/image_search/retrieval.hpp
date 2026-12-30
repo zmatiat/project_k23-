@@ -14,6 +14,17 @@ struct RetrievalOptions {
     std::string representation;
     std::size_t distractors = 0;
     std::size_t candidates = 50;
+    std::string method;
+    unsigned seed = 1;
+    int k = 0;
+    int tables = 0;
+    double width = 0;
+    int probes = 0;
+    int max_vectors = 0;
+    int clusters = 0;
+    int nprobe = 0;
+    int subspaces = 0;
+    int nbits = 0;
 };
 
 RetrievalOptions parse_retrieval_options(int argc, char* argv[]);

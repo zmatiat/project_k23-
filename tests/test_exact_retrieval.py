@@ -37,12 +37,12 @@ class ExactRetrievalTest(unittest.TestCase):
                         row[0] = 1.0
                     stream.write(struct.pack(f"<{dim}f", *row))
 
-    def invoke(self, representation, *extra):
+    def invoke(self, representation, *extra, method="-exact", folder=None):
         return subprocess.run([
             "./build/verify", "run", "-cache", str(self.cache),
             "-split", str(self.cache / "split.txt"), "-set", "validation",
-            "-repr", representation, "-exact", "-D", "1",
-            "-out", str(self.cache / representation), *extra,
+            "-repr", representation, method, "-D", "1",
+            "-out", str(self.cache / (folder or representation)), *extra,
         ], capture_output=True, text=True)
 
     def test_top_c_and_ties(self):
@@ -56,6 +56,56 @@ class ExactRetrievalTest(unittest.TestCase):
                     expected.append(f"{query}\t{target}\t{rank}")
             output = self.cache / representation / "pairs.tsv"
             self.assertEqual(output.read_text().splitlines(), expected)
+
+    def test_ann_methods(self):
+        methods = {
+            "-exact": [],
+            "-lsh": ["-k", "2", "-L", "3", "-w", "0.1"],
+            "-hypercube": ["-k", "3", "-w", "0.1", "-probes", "8", "-M", "11"],
+            "-ivfflat": ["-kclusters", "2", "-nprobe", "2"],
+            "-ivfpq": ["-kclusters", "2", "-nprobe", "2", "-m", "3", "-nbits", "2"],
+        }
+        for representation in ("bovw", "dino"):
+            outputs = {}
+            for method, flags in methods.items():
+                with self.subTest(representation=representation, method=method):
+                    folder = representation + method
+                    result = self.invoke(representation, *flags, "-seed", "7",
+                                         method=method, folder=folder)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    if method.startswith("-ivf"):
+                        self.assertIn("IVF training images: 6", result.stdout)
+                    rows = (self.cache / folder / "pairs.tsv").read_text().splitlines()
+                    outputs[method] = rows
+                    for query in ("i_a/1", "v_b/1"):
+                        hits = [row.split("\t") for row in rows if row.startswith(query + "\t")]
+                        targets = {hit[1] for hit in hits}
+                        self.assertEqual(len(targets), len(hits))
+                        self.assertTrue(targets.issubset(self.targets + ["mirflickr/im1.jpg"]))
+                        self.assertEqual([int(h[2]) for h in hits], list(range(1, len(hits) + 1)))
+                        if method != "-lsh":
+                            self.assertEqual(len(hits), 11)
+            # Probing every vertex or cluster must recover the exact ordering.
+            self.assertEqual(outputs["-hypercube"], outputs["-exact"])
+            self.assertEqual(outputs["-ivfflat"], outputs["-exact"])
+
+    def test_invalid_ann_parameters(self):
+        # Six training images, eleven database images. Seven clusters or eight
+        # PQ centroids would succeed if we accidentally trained on the database.
+        for args in (
+            "-lsh -k 2 -w 0.1",
+            "-hypercube -k 2 -w 0.1 -M 10 -probes 0",
+            "-ivfflat -kclusters 7 -nprobe 1",
+            "-ivfflat -kclusters 2 -nprobe 3",
+            "-ivfpq -kclusters 2 -nprobe 1 -m 2 -nbits 1",
+            "-ivfpq -kclusters 2 -nprobe 1 -m 3 -nbits 3",
+            "-exact -lsh",
+        ):
+            method, *flags = args.split()
+            with self.subTest(args=args):
+                result = self.invoke("bovw", *flags, method=method)
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertFalse((self.cache / "bovw/pairs.tsv").exists())
 
     def test_invalid_inputs(self):
         self.assertNotEqual(self.invoke("bovw", "-C", "9").returncode, 0)
