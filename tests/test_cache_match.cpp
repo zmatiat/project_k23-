@@ -41,17 +41,25 @@ std::vector<std::string> split_tsv(const std::string& line) {
 }
 
 image_search::SiftFeatures make_features(
-    const std::vector<std::array<float, 128>>& descriptors) {
+    const std::vector<std::array<float, 128>>& descriptors,
+    const std::vector<cv::Point2f>& points) {
+    check(descriptors.size() == points.size(),
+          "Feature fixture has mismatched descriptors and points");
     image_search::SiftFeatures features;
     features.descriptors = cv::Mat(
         static_cast<int>(descriptors.size()), 128, CV_32F, cv::Scalar(0));
     for (std::size_t i = 0; i < descriptors.size(); ++i) {
-        features.keypoints.emplace_back(
-            static_cast<float>(i * 10), 20.0f, 5.0f, 0.0f);
+        features.keypoints.emplace_back(points[i], 5.0f, 0.0f);
         std::copy(descriptors[i].begin(), descriptors[i].end(),
                   features.descriptors.ptr<float>(static_cast<int>(i)));
     }
     return features;
+}
+
+std::array<float, 128> descriptor(std::size_t index) {
+    std::array<float, 128> values{};
+    values[index] = 1.0f;
+    return values;
 }
 
 class EnvironmentValue {
@@ -110,6 +118,73 @@ void validate_outputs(
     }
 }
 
+void validate_geometry_outputs(
+    const fs::path& output,
+    const std::vector<std::pair<std::string, std::string>>& expected,
+    const std::vector<bool>& expected_success) {
+    check(expected.size() == expected_success.size(),
+          "Invalid geometry test expectations");
+    for (const std::string filename : {"ransac-classic.tsv", "ransac-lg.tsv"}) {
+        std::ifstream input(output / filename);
+        check(input.is_open(), "Missing " + filename);
+        std::string line;
+        for (std::size_t row = 0; row < expected.size(); ++row) {
+            check(static_cast<bool>(std::getline(input, line)),
+                  "Missing RANSAC output row in " + filename);
+            const auto fields = split_tsv(line);
+            check(fields.size() == 16 &&
+                      fields[0] == expected[row].first &&
+                      fields[1] == expected[row].second,
+                  "Unexpected RANSAC row IDs or field count in " + filename);
+            const bool success = fields[2] == "1";
+            check((success || fields[2] == "0") &&
+                      success == expected_success[row],
+                  "Unexpected RANSAC success state in " + filename);
+            const auto inliers = static_cast<std::size_t>(std::stoull(fields[3]));
+            const double match_ms = std::stod(fields[5]);
+            const double ransac_ms = std::stod(fields[6]);
+            check(std::isfinite(match_ms) && match_ms >= 0.0 &&
+                      std::isfinite(ransac_ms) && ransac_ms >= 0.0,
+                  "Matcher and RANSAC times must be finite and nonnegative");
+            if (success) {
+                check(inliers >= 4, "Successful RANSAC needs at least four inliers");
+                const double median = std::stod(fields[4]);
+                check(std::isfinite(median) && median >= 0.0 && median < 3.0,
+                      "Successful RANSAC must report its final median error");
+                std::array<double, 9> homography{};
+                for (std::size_t i = 0; i < homography.size(); ++i) {
+                    homography[i] = std::stod(fields[7 + i]);
+                    check(std::isfinite(homography[i]),
+                          "Successful RANSAC must report a finite homography");
+                }
+                const double denominator = homography[6] * 10.0 +
+                                           homography[7] * 10.0 +
+                                           homography[8];
+                const double projected_x = (homography[0] * 10.0 +
+                                            homography[1] * 10.0 +
+                                            homography[2]) / denominator;
+                const double projected_y = (homography[3] * 10.0 +
+                                            homography[4] * 10.0 +
+                                            homography[5]) / denominator;
+                check(std::hypot(projected_x - 22.0, projected_y - 3.0) < 1e-3,
+                      "Estimated homography does not map the synthetic inlier");
+                if (row == 0) {
+                    check(inliers == 6,
+                          "Synthetic outliers must not be counted as inliers");
+                }
+            } else {
+                check(inliers == 0 && fields[4] == "NA",
+                      "Failed RANSAC must have zero inliers and NA median error");
+                for (std::size_t i = 7; i < fields.size(); ++i) {
+                    check(fields[i] == "NA",
+                          "Failed RANSAC must not report an estimated homography");
+                }
+            }
+        }
+        check(!std::getline(input, line), "Unexpected extra RANSAC row in " + filename);
+    }
+}
+
 bool run_matcher(const fs::path& executable,
                  std::vector<std::string> options) {
     std::vector<std::string> arguments{executable.string()};
@@ -146,13 +221,38 @@ int main(int argc, char** argv) {
         fs::create_directories(cache);
         fs::create_directories(bin);
 
-        std::array<float, 128> query_descriptor{};
-        query_descriptor[0] = 1.0f;
-        std::array<float, 128> second_descriptor{};
-        second_descriptor[1] = 1.0f;
-        const auto query = make_features({query_descriptor});
-        const auto target = make_features({query_descriptor, second_descriptor});
-        const auto empty = make_features({});
+        std::vector<std::array<float, 128>> descriptors;
+        for (std::size_t i = 0; i < 8; ++i) {
+            descriptors.push_back(descriptor(i));
+        }
+        const std::vector<cv::Point2f> query_points{
+            {10, 10}, {90, 10}, {90, 90}, {10, 90},
+            {50, 30}, {25, 70}, {30, 40}, {70, 80}
+        };
+        std::vector<cv::Point2f> target_points;
+        for (std::size_t i = 0; i < 6; ++i) {
+            target_points.emplace_back(query_points[i].x + 12.0f,
+                                       query_points[i].y - 7.0f);
+        }
+        target_points.emplace_back(220.0f, 20.0f);
+        target_points.emplace_back(10.0f, 220.0f);
+        const auto query = make_features(descriptors, query_points);
+        const auto target = make_features(descriptors, target_points);
+        const auto empty = make_features({}, {});
+        const std::vector<std::array<float, 128>> fewer_descriptors{
+            descriptors[0], descriptors[1], descriptors[2]
+        };
+        const std::vector<cv::Point2f> fewer_points{
+            {22, 3}, {102, 3}, {102, 83}
+        };
+        const auto fewer = make_features(fewer_descriptors, fewer_points);
+        const std::vector<std::array<float, 128>> degenerate_descriptors{
+            descriptors[0], descriptors[1], descriptors[2], descriptors[3]
+        };
+        const std::vector<cv::Point2f> collinear_points{
+            {0, 0}, {10, 10}, {20, 20}, {30, 30}
+        };
+        const auto degenerate = make_features(degenerate_descriptors, collinear_points);
         {
             image_search::LocalFeatureWriter writer(cache);
             writer.append_image("v_bird/1", "v_bird/1.ppm",
@@ -162,9 +262,9 @@ int main(int argc, char** argv) {
             writer.append_image("v_bird/3", "v_bird/3.ppm",
                                 cv::Size(100, 100), empty);
             writer.append_image("v_bird/4", "v_bird/4.ppm",
-                                cv::Size(100, 100), empty);
+                                cv::Size(100, 100), fewer);
             writer.append_image("v_bird/5", "v_bird/5.ppm",
-                                cv::Size(100, 100), empty);
+                                cv::Size(100, 100), degenerate);
             writer.append_image("v_bird/6", "v_bird/6.ppm",
                                 cv::Size(100, 100), empty);
             writer.finish();
@@ -175,7 +275,10 @@ int main(int argc, char** argv) {
             std::ofstream file(pairs);
             file << "v_bird/1\tv_bird/2\t0\n"
                  << "v_bird/1\tv_bird/3\t1\n"
-                 << "v_bird/3\tv_bird/2\t2\n";
+                 << "v_bird/3\tv_bird/2\t2\n"
+                 << "v_bird/1\tv_bird/4\t3\n"
+                 << "v_bird/1\tv_bird/5\t4\n"
+                 << "v_bird/1\tv_bird/6\t5\n";
             check(static_cast<bool>(file), "Could not write test pairs.tsv");
         }
 
@@ -222,9 +325,14 @@ int main(int argc, char** argv) {
         const std::vector<std::pair<std::string, std::string>> explicit_pairs{
             {"v_bird/1", "v_bird/2"},
             {"v_bird/1", "v_bird/3"},
-            {"v_bird/3", "v_bird/2"}
+            {"v_bird/3", "v_bird/2"},
+            {"v_bird/1", "v_bird/4"},
+            {"v_bird/1", "v_bird/5"},
+            {"v_bird/1", "v_bird/6"}
         };
-        validate_outputs(output, explicit_pairs, {1, 0, 0});
+        validate_outputs(output, explicit_pairs, {8, 0, 0, 3, 4, 0});
+        validate_geometry_outputs(
+            output, explicit_pairs, {true, false, false, false, false, false});
         std::ifstream marker_file(marker);
         std::string calls;
         marker_file >> calls;
@@ -271,7 +379,9 @@ int main(int argc, char** argv) {
             {"v_bird/1", "v_bird/5"},
             {"v_bird/1", "v_bird/6"}
         };
-        validate_outputs(fixed_output, fixed_pairs, {1, 0, 0, 0, 0});
+        validate_outputs(fixed_output, fixed_pairs, {8, 0, 3, 4, 0});
+        validate_geometry_outputs(
+            fixed_output, fixed_pairs, {true, false, false, false, false});
         std::ifstream generated_pairs(fixed_output / "pairs.tsv");
         std::string pair_line;
         for (std::size_t index = 0; index < fixed_pairs.size(); ++index) {
