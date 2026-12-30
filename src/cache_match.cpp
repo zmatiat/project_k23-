@@ -1,7 +1,9 @@
 #include "image_search/dataset.hpp"
 #include "image_search/local_feature_reader.hpp"
+#include "image_search/ransac.hpp"
 #include "image_search/sift_matching.hpp"
 
+#include <algorithm>
 #include <cerrno>
 #include <charconv>
 #include <chrono>
@@ -31,15 +33,38 @@ struct Pair {
     std::size_t rank = 0;
 };
 
+struct RansacOptions {
+    double tau = 3.0;
+    int max_iterations = 2000;
+    double confidence = 0.99;
+    bool adaptive = true;
+    unsigned int seed = 1;
+};
+
 struct Options {
     fs::path cache;
     fs::path pairs;   // Optional path to a pairs.tsv file (if empty fixed mode is used)
     fs::path output;
+    fs::path classic_tsv;
+    fs::path lightglue_tsv;
     fs::path hpatches;
     fs::path split;
     fs::path lightglue_path;
     std::string split_name; //validation or test 
     std::string device = "auto";
+    RansacOptions ransac;
+};
+
+struct MatchRow {
+    std::string query_id;
+    std::string target_id;
+    std::vector<image_search::PointMatch> matches;
+    double match_ms = 0.0;
+};
+
+struct VerificationRow {
+    image_search::RansacResult result;
+    double ransac_ms = 0.0;
 };
 
 void require(bool condition, const std::string& message) {
@@ -100,6 +125,10 @@ Options parse_options(int argc, char** argv) {
             options.pairs = value;
         } else if (argument == "-out") {
             options.output = value;
+        } else if (argument == "-classic-tsv") {
+            options.classic_tsv = value;
+        } else if (argument == "-lg-tsv") {
+            options.lightglue_tsv = value;
         } else if (argument == "-hp") {
             options.hpatches = value;
         } else if (argument == "-split") {
@@ -110,6 +139,24 @@ Options parse_options(int argc, char** argv) {
             options.device = value;
         } else if (argument == "-lightglue-path") {
             options.lightglue_path = value;
+        } else if (argument == "-tau") {
+            options.ransac.tau = parse_time(value, argument);
+            require(options.ransac.tau > 0.0, "-tau must be positive");
+        } else if (argument == "-T") {
+            options.ransac.max_iterations = parse_integer<int>(value, argument);
+            require(options.ransac.max_iterations > 0, "-T must be positive");
+        } else if (argument == "-p") {
+            options.ransac.confidence = parse_time(value, argument);
+            require(options.ransac.confidence > 0.0 &&
+                        options.ransac.confidence < 1.0,
+                    "-p must be between 0 and 1");
+        } else if (argument == "-adaptive") {
+            const int adaptive = parse_integer<int>(value, argument);
+            require(adaptive == 0 || adaptive == 1,
+                    "-adaptive must be 0 or 1");
+            options.ransac.adaptive = adaptive == 1;
+        } else if (argument == "-seed") {
+            options.ransac.seed = parse_integer<unsigned int>(value, argument);
         } else {
             throw std::invalid_argument("Unknown argument: " + argument);
         }
@@ -122,6 +169,10 @@ Options parse_options(int argc, char** argv) {
                                   !options.split.empty() || split_name.has_value();
     require(has_pair_file != has_fixed_inputs,
             "Specify either -pairs or all of -hp -split -set");
+    require(options.classic_tsv.empty() == options.lightglue_tsv.empty(),
+            "Provide both -classic-tsv and -lg-tsv, or neither");
+    require(options.classic_tsv.empty() || has_pair_file,
+            "Precomputed matcher TSVs require -pairs");
     if (has_fixed_inputs) {
         require(!options.hpatches.empty() && !options.split.empty() &&
                     split_name.has_value(),
@@ -232,12 +283,15 @@ const image_search::SiftFeatures& get_features(
     require(found != features.end(), "Missing cached features for " + image_id);
     return found->second;
 }
-//validate that the matcher output file has the same number of rows as pairs.tsv and that each row has the correct query id, target id, match count, and keypoint indices (if theres any mismatch then throw an exception)
-void validate_match_file(const fs::path& path, const std::vector<Pair>& pairs,
-                         const FeatureMap& features) {
+// Read and validate all matcher rows, preserving their indices and elapsed times.
+std::vector<MatchRow> read_match_file(
+    const fs::path& path, const std::vector<Pair>& pairs,
+    const FeatureMap& features) {
     std::ifstream input(path);
     require(input.is_open(), "Cannot open matcher output: " + path.string());
 
+    std::vector<MatchRow> rows;
+    rows.reserve(pairs.size());
     std::string line;
     for (std::size_t row = 0; row < pairs.size(); ++row) {
         require(static_cast<bool>(std::getline(input, line)),
@@ -255,10 +309,12 @@ void validate_match_file(const fs::path& path, const std::vector<Pair>& pairs,
                     fields.size() == 4 + 2 * count,
                 "Malformed K/2K fields in matcher output row " +
                     std::to_string(row + 1) + " in " + path.string());
-        (void)parse_time(fields[3], "matcher time");
+        const double match_ms = parse_time(fields[3], "matcher time");
 
         const auto& query = get_features(features, pair.query_id);
         const auto& target = get_features(features, pair.target_id);
+        MatchRow parsed{pair.query_id, pair.target_id, {}, match_ms};
+        parsed.matches.reserve(count);
         for (std::size_t match = 0; match < count; ++match) {
             const auto query_index =
                 parse_integer<std::size_t>(fields[4 + 2 * match], "query index");
@@ -268,11 +324,73 @@ void validate_match_file(const fs::path& path, const std::vector<Pair>& pairs,
                         target_index < target.keypoints.size(),
                     "Out-of-range keypoint index in matcher output row " +
                         std::to_string(row + 1) + " in " + path.string());
+            parsed.matches.push_back({
+                query.keypoints[query_index].pt,
+                target.keypoints[target_index].pt,
+                query_index,
+                target_index
+            });
         }
+        rows.push_back(std::move(parsed));
     }
     require(!std::getline(input, line),
             "Matcher output contains extra rows: " + path.string());
     require(!input.bad(), "Error reading matcher output: " + path.string());
+    return rows;
+}
+
+std::vector<VerificationRow> verify_matches(
+    const std::vector<MatchRow>& rows, const RansacOptions& options) {
+    std::vector<VerificationRow> results;
+    results.reserve(rows.size());
+    for (const auto& row : rows) {
+        const auto start = std::chrono::steady_clock::now();
+        auto result = image_search::run_ransac(
+            row.matches, options.tau, options.max_iterations,
+            options.confidence, options.adaptive, options.seed);
+        const double elapsed_ms = std::chrono::duration<double, std::milli>(
+                                      std::chrono::steady_clock::now() - start)
+                                      .count();
+        require(std::isfinite(elapsed_ms) && elapsed_ms >= 0.0,
+                "RANSAC produced an invalid elapsed time");
+        results.push_back({std::move(result), elapsed_ms});
+    }
+    return results;
+}
+
+void write_verification_file(
+    const fs::path& path, const std::vector<MatchRow>& matches,
+    const std::vector<VerificationRow>& verifications) {
+    require(matches.size() == verifications.size(),
+            "Matcher and RANSAC result counts differ");
+    std::ofstream output(path, std::ios::trunc);
+    require(output.is_open(), "Cannot create RANSAC output: " + path.string());
+    for (std::size_t i = 0; i < matches.size(); ++i) {
+        const auto& row = matches[i];
+        const auto& verification = verifications[i];
+        output << row.query_id << '\t' << row.target_id << '\t'
+               << (verification.result.success ? 1 : 0) << '\t'
+               << verification.result.inliers_count << '\t';
+        if (verification.result.success) {
+            output << std::setprecision(9) << verification.result.median_error;
+        } else {
+            output << "NA";
+        }
+        output << '\t' << std::setprecision(9) << row.match_ms << '\t'
+               << verification.ransac_ms;
+        if (verification.result.success) {
+            for (double value : verification.result.H.val) {
+                output << '\t' << std::setprecision(17) << value;
+            }
+        } else {
+            for (int i = 0; i < 9; ++i) {
+                output << "\tNA";
+            }
+        }
+        output << '\n';
+        require(static_cast<bool>(output),
+                "Failed writing RANSAC output: " + path.string());
+    }
 }
 
 void run_batch(const Options& options) {
@@ -297,51 +415,78 @@ void run_batch(const Options& options) {
             features.emplace(pair.target_id, reader.load_features(pair.target_id));
         }
     }
-    //run the classic matcher on all pairs and write the results to classic.tsv
-    const fs::path classic_path = options.output / "classic.tsv";
-    std::ofstream classic(classic_path, std::ios::trunc);
-    require(classic.is_open(), "Cannot create " + classic_path.string());
-    for (const auto& pair : pairs) {
-        const auto& query = get_features(features, pair.query_id);
-        const auto& target = get_features(features, pair.target_id);
-        const auto start = std::chrono::steady_clock::now();
-        const auto matches = image_search::match_sift(query, target);
-        const double elapsed_ms = std::chrono::duration<double, std::milli>(
-                                      std::chrono::steady_clock::now() - start)
-                                      .count();
-        require(std::isfinite(elapsed_ms) && elapsed_ms >= 0.0,
-                "Classic matcher produced an invalid elapsed time");
-        classic << pair.query_id << '\t' << pair.target_id << '\t'
-                << matches.size() << '\t' << std::setprecision(9) << elapsed_ms;
-        for (const auto& match : matches) {
-            classic << '\t' << match.query_index << '\t' << match.candidate_index;
+    if (options.classic_tsv.empty()) {
+        const fs::path classic_path = options.output / "classic.tsv";
+        std::ofstream classic(classic_path, std::ios::trunc);
+        require(classic.is_open(), "Cannot create " + classic_path.string());
+        for (const auto& pair : pairs) {
+            const auto& query = get_features(features, pair.query_id);
+            const auto& target = get_features(features, pair.target_id);
+            const auto start = std::chrono::steady_clock::now();
+            const auto matches = image_search::match_sift(query, target);
+            const double elapsed_ms = std::chrono::duration<double, std::milli>(
+                                          std::chrono::steady_clock::now() - start)
+                                          .count();
+            require(std::isfinite(elapsed_ms) && elapsed_ms >= 0.0,
+                    "Classic matcher produced an invalid elapsed time");
+            classic << pair.query_id << '\t' << pair.target_id << '\t'
+                    << matches.size() << '\t' << std::setprecision(9) << elapsed_ms;
+            for (const auto& match : matches) {
+                classic << '\t' << match.query_index << '\t' << match.candidate_index;
+            }
+            classic << '\n';
+            require(static_cast<bool>(classic),
+                    "Failed writing " + classic_path.string());
         }
-        classic << '\n';
-        require(static_cast<bool>(classic),
-                "Failed writing " + classic_path.string());
+        classic.close();
+        require(!classic.fail(), "Failed closing " + classic_path.string());
     }
-    classic.close();
-    require(!classic.fail(), "Failed closing " + classic_path.string());
-    validate_match_file(classic_path, pairs, features);
-    //run the lightglue matcher on all pairs , reads cache directly and writes the results to lg.tsv
-    const fs::path script =
-        fs::path(IMAGE_SEARCH_SOURCE_DIR) / "neural.py";
-    std::vector<std::string> python_args{
-        "python3", script.string(), "lightglue",
-        "--cache", options.cache.string(),
-        "--device", options.device,
-        "--pairs", pairs_path.string(),
-        "--out", (options.output / "lg.tsv").string()
-    };
-    if (!options.lightglue_path.empty()) {
-        python_args.push_back("--lightglue-path");
-        python_args.push_back(options.lightglue_path.string());
+    if (options.lightglue_tsv.empty()) {
+        const fs::path script =
+            fs::path(IMAGE_SEARCH_SOURCE_DIR) / "neural.py";
+        std::vector<std::string> python_args{
+            "python3", script.string(), "lightglue",
+            "--cache", options.cache.string(),
+            "--device", options.device,
+            "--pairs", pairs_path.string(),
+            "--out", (options.output / "lg.tsv").string()
+        };
+        if (!options.lightglue_path.empty()) {
+            python_args.push_back("--lightglue-path");
+            python_args.push_back(options.lightglue_path.string());
+        }
+        run_python(python_args);
     }
-    run_python(python_args);
-    validate_match_file(options.output / "lg.tsv", pairs, features);
+
+    const fs::path classic_path = options.classic_tsv.empty()
+                                     ? options.output / "classic.tsv"
+                                     : options.classic_tsv;
+    const fs::path lightglue_path = options.lightglue_tsv.empty()
+                                        ? options.output / "lg.tsv"
+                                        : options.lightglue_tsv;
+    const auto classic_rows = read_match_file(classic_path, pairs, features);
+    const auto lightglue_rows = read_match_file(lightglue_path, pairs, features);
+    const auto classic_verifications =
+        verify_matches(classic_rows, options.ransac);
+    const auto lightglue_verifications =
+        verify_matches(lightglue_rows, options.ransac);
+    write_verification_file(options.output / "ransac-classic.tsv",
+                            classic_rows, classic_verifications);
+    write_verification_file(options.output / "ransac-lg.tsv",
+                            lightglue_rows, lightglue_verifications);
+
+    const auto classic_successes = std::count_if(
+        classic_verifications.begin(), classic_verifications.end(),
+        [](const auto& item) { return item.result.success; });
+    const auto lightglue_successes = std::count_if(
+        lightglue_verifications.begin(), lightglue_verifications.end(),
+        [](const auto& item) { return item.result.success; });
 
     std::cout << "Validated " << pairs.size()
-              << " pair rows for Classic and LightGlue.\n"
+              << " pair rows and ran RANSAC for both matchers.\n"
+              << "RANSAC successes: classic " << classic_successes << '/'
+              << pairs.size() << ", LightGlue " << lightglue_successes << '/'
+              << pairs.size() << '\n'
               << "Results: " << options.output << '\n';
 }
 
