@@ -6,11 +6,11 @@
 #include "image_search/ivfflat.hpp"
 #include "image_search/kmeans.hpp"
 #include "image_search/local_feature_reader.hpp"
+#include "image_search/timing.hpp"
 
 #include <algorithm>
 #include <bit>
 #include <charconv>
-#include <chrono>
 #include <cmath>
 #include <fstream>
 #include <iomanip>
@@ -335,39 +335,43 @@ RetrievalOptions parse_retrieval_options(int argc, char* argv[]) {
 }
 
 std::vector<RetrievalMetrics> run_retrieval(const RetrievalOptions& options) {
+    const auto run_start = TimingClock::now();
     const auto path = options.output_dir / "pairs.tsv";
     const auto metrics_path = options.output_dir / "retrieval.tsv";
     if (fs::exists(path) || fs::exists(metrics_path)) {
         throw std::runtime_error("Retrieval output already exists. Choose a new -out");
     }
+    auto io_start = TimingClock::now();
     auto data = load_retrieval_data(options);
+    std::cout << "retrieval_cache_load_ms: " << elapsed_ms(io_start) << '\n';
     std::cout << options.method << " " << options.representation
               << ", dimensions: " << data.queries.front().size()
               << ", queries: " << data.queries.size() << ", database: " << data.database.size()
               << ", distractors: " << data.distractors << "/" << options.distractors << '\n';
 
-    using Clock = std::chrono::steady_clock;
-    using Milliseconds = std::chrono::duration<double, std::milli>;
     // IVFPQ consumes the raw database during encoding. Keep only the exact
     // Top-C reference lists, outside all index construction and search timers.
     std::vector<std::vector<RankedResult>> references;
     if (options.method != "exact") {
+        const auto start = TimingClock::now();
         for (const auto& query : data.queries) {
             references.push_back(exact_search(query, data.database, options.candidates));
         }
+        std::cout << "exact_reference_ms: " << elapsed_ms(start) << '\n';
     }
     CachedIndex index;
     if (options.method == "ivfflat" || options.method == "ivfpq") {
         std::cout << "IVF training images: " << data.training.size() << '\n';
-        const auto start = Clock::now();
+        const auto start = TimingClock::now();
         train_ivf(index, std::move(data.training), options);
-        std::cout << "training_ms: " << Milliseconds(Clock::now() - start).count() << '\n';
+        std::cout << "training_ms: " << elapsed_ms(start) << '\n';
     }
     if (options.method != "exact") {
-        const auto start = Clock::now();
+        const auto start = TimingClock::now();
         build_index(index, data.database, options);
-        std::cout << "index_build_ms: " << Milliseconds(Clock::now() - start).count() << '\n';
+        std::cout << "index_build_ms: " << elapsed_ms(start) << '\n';
     }
+    io_start = TimingClock::now();
     fs::create_directories(options.output_dir);
     std::ofstream metrics(metrics_path);
     if (!metrics) throw std::runtime_error("Cannot create " + metrics_path.string());
@@ -375,29 +379,39 @@ std::vector<RetrievalMetrics> run_retrieval(const RetrievalOptions& options) {
     std::vector<RetrievalMetrics> rows;
     std::ofstream pairs(path);
     if (!pairs) throw std::runtime_error("Cannot create " + path.string());
+    double output_io_ms = elapsed_ms(io_start);
 
     for (std::size_t q = 0; q < data.queries.size(); ++q) {
-        const auto start = Clock::now();
+        const auto start = TimingClock::now();
         const auto ranked = search_index(index, options, data.queries[q], data.database);
-        const double search_ms = Milliseconds(Clock::now() - start).count();
+        const double search_ms = elapsed_ms(start);
         std::vector<std::size_t> hits;
+        hits.reserve(ranked.size());
+        for (const auto& candidate : ranked) hits.push_back(candidate.index);
+        io_start = TimingClock::now();
         for (std::size_t i = 0; i < ranked.size(); ++i) {
-            hits.push_back(ranked[i].index);
             pairs << data.query_ids[q] << '\t' << data.database_ids.at(ranked[i].index) << '\t' << i + 1 << '\n';
         }
+        output_io_ms += elapsed_ms(io_start);
         const auto& relevant = data.relevant[q];
         const double overlap = options.method == "exact" ? 1.0 : overlap_fraction(hits, references[q]);
         rows.push_back({data.query_ids[q], hits.size(), recall_at_k(hits, relevant, options.candidates), overlap, recall_at_k(hits, relevant, 5), recall_at_k(hits, relevant, 10), precision_at_k(hits, relevant, 10), search_ms});
         const auto& row = rows.back();
+        io_start = TimingClock::now();
         metrics << row.query_id << '\t' << row.candidates << '\t' << row.recall_c << '\t' << row.ann_overlap_c << '\t' << row.r5_before << '\t' << row.r10_before << '\t' << row.ap10_before << '\t' << row.search_ms << '\n';
+        output_io_ms += elapsed_ms(io_start);
         std::cout << data.query_ids[q] << " candidates: " << ranked.size() << ", search_ms: " << search_ms << '\n';
     }
+    io_start = TimingClock::now();
     pairs.close();
     metrics.close();
+    output_io_ms += elapsed_ms(io_start);
     if (!metrics) throw std::runtime_error("Failed writing " + metrics_path.string());
     if (!pairs) throw std::runtime_error("Failed writing " + path.string());
     std::cout << "Initial ranking saved to " << path.string() << '\n';
     print_summary(rows, options.candidates);
+    std::cout << "retrieval_output_io_ms: " << output_io_ms
+              << "\nretrieval_total_ms: " << elapsed_ms(run_start) << '\n';
     return rows;
 }
 

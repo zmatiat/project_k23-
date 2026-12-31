@@ -1,6 +1,7 @@
 #include "image_search/bovw_vocabulary.hpp"
 #include "image_search/dataset.hpp"
 #include "image_search/kmeans.hpp"
+#include "image_search/timing.hpp"
 #include "image_search/local_feature_reader.hpp"
 
 #include <bit>
@@ -25,7 +26,7 @@ static_assert(std::endian::native == std::endian::little);
 
 } // anonymous namespace
 
-cv::Mat train_bovw_vocabulary(const Dataset& dataset, const LocalFeatureReader& reader, int vocab_size, unsigned int seed, int max_iters) {
+cv::Mat train_bovw_vocabulary(const Dataset& dataset, const LocalFeatureReader& reader, int vocab_size, unsigned int seed, int max_iters, double* feature_load_ms) {
     // Validate training parameters.
     constexpr int max_rows = std::numeric_limits<int>::max();
 
@@ -56,7 +57,9 @@ cv::Mat train_bovw_vocabulary(const Dataset& dataset, const LocalFeatureReader& 
         for (int view = 1; view <= IMAGES_PER_SEQUENCE; ++view) {
             const std::string id = seq->name + "/" + std::to_string(view);
 
+            const auto start = TimingClock::now();
             const auto features = reader.load_features(id);
+            if (feature_load_ms) *feature_load_ms += elapsed_ms(start);
             const auto& block = features.descriptors;
 
             // Skip images without valid descriptors.

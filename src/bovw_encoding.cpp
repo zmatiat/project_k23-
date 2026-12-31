@@ -1,6 +1,7 @@
 #include "image_search/bovw_encoding.hpp"
 #include "image_search/local_feature_reader.hpp"
 #include "image_search/representation.hpp"
+#include "image_search/timing.hpp"
 
 #include <bit>
 #include <cmath>
@@ -82,7 +83,7 @@ std::vector<float> encode_bovw_l2(
     return normalized;
 }
 
-void save_bovw_encodings(
+BovwEncodingTiming save_bovw_encodings(
     const LocalFeatureReader& reader,
     const cv::Mat& centers,
     const std::filesystem::path& cache_dir
@@ -97,6 +98,8 @@ void save_bovw_encodings(
         );
     }
 
+    BovwEncodingTiming timing;
+    auto start = TimingClock::now();
     // Create the cache directory if needed.
     std::filesystem::create_directories(cache_dir);
 
@@ -110,6 +113,7 @@ void save_bovw_encodings(
             "Cannot open bovw.f32"
         );
     }
+    timing.io_ms += elapsed_ms(start);
 
     // Preserve the image order of images.tsv.
     const auto& rows = reader.rows();
@@ -117,17 +121,23 @@ void save_bovw_encodings(
     for (std::size_t i = 0; i < rows.size(); ++i) {
 
         // Load cached RootSIFT features for one image.
+        start = TimingClock::now();
         const auto features = reader.load_features(i);
+        timing.io_ms += elapsed_ms(start);
 
         // Compute the L2-normalized BoVW histogram.
+        start = TimingClock::now();
         const auto histogram =
             encode_bovw_l2(features.descriptors, centers);
+        timing.encoding_ms += elapsed_ms(start);
 
         // Write one histogram per image without a header.
+        start = TimingClock::now();
         out.write(
             reinterpret_cast<const char*>(histogram.data()),
             histogram.size() * sizeof(float)
         );
+        timing.io_ms += elapsed_ms(start);
 
         if (!out) {
             throw std::runtime_error(
@@ -136,13 +146,16 @@ void save_bovw_encodings(
         }
     }
 
+    start = TimingClock::now();
     out.close();
+    timing.io_ms += elapsed_ms(start);
 
     if (out.fail()) {
         throw std::runtime_error(
             "Failed to close bovw.f32"
         );
     }
+    return timing;
 }
 
 } // namespace image_search
