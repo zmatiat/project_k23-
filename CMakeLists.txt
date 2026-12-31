@@ -98,6 +98,7 @@ target_compile_options(verify_pair PRIVATE -Wall -Wextra -Wpedantic)
 
 add_executable(match_cache
     src/cache_match.cpp
+    src/evaluation.cpp
     src/dataset.cpp
     src/sift_matching.cpp
     src/homography.cpp

@@ -1,10 +1,14 @@
 #include "image_search/dataset.hpp"
+#include "image_search/evaluation.hpp"
 #include "image_search/local_feature_reader.hpp"
 #include "image_search/ransac.hpp"
 #include "image_search/reranking.hpp"
+#include "image_search/retrieval.hpp"
+#include "image_search/timing.hpp"
 #include "image_search/sift_matching.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cerrno>
 #include <charconv>
 #include <chrono>
@@ -50,6 +54,8 @@ struct Options {
     fs::path output;
     fs::path classic_tsv;
     fs::path lightglue_tsv;
+    fs::path retrieval_tsv;
+    std::size_t candidates = 50;
     fs::path hpatches;
     fs::path split;
     fs::path lightglue_path;
@@ -141,6 +147,11 @@ Options parse_options(int argc, char** argv) {
             options.classic_tsv = value;
         } else if (argument == "-lg-tsv") {
             options.lightglue_tsv = value;
+        } else if (argument == "-retrieval-tsv") {
+            options.retrieval_tsv = value;
+        } else if (argument == "-C") {
+            options.candidates = parse_integer<std::size_t>(value, argument);
+            require(options.candidates >= 10, "-C must be at least 10");
         } else if (argument == "-hp") {
             options.hpatches = value;
         } else if (argument == "-split") {
@@ -185,6 +196,8 @@ Options parse_options(int argc, char** argv) {
             "Provide both -classic-tsv and -lg-tsv, or neither");
     require(options.classic_tsv.empty() || has_pair_file,
             "Precomputed matcher TSVs require -pairs");
+    require(options.retrieval_tsv.empty() || has_pair_file,
+            "-retrieval-tsv requires -pairs");
     if (has_fixed_inputs) {
         require(!options.hpatches.empty() && !options.split.empty() &&
                     split_name.has_value(),
@@ -199,7 +212,7 @@ Options parse_options(int argc, char** argv) {
     return options;
 }
 
-std::vector<Pair> read_pairs(const fs::path& path) {
+std::vector<Pair> read_pairs(const fs::path& path, bool allow_empty) {
     std::ifstream input(path);
     require(input.is_open(), "Cannot open pairs file: " + path.string());
 
@@ -224,7 +237,7 @@ std::vector<Pair> read_pairs(const fs::path& path) {
         pairs.push_back({fields[0], fields[1], static_cast<int>(rank)});
     }
     require(!input.bad(), "Error reading pairs file: " + path.string());
-    require(!pairs.empty(), "Pairs file contains no pairs: " + path.string());
+    require(allow_empty || !pairs.empty(), "Pairs file contains no pairs: " + path.string());
 
     std::unordered_map<std::string, std::unordered_set<std::string>> targets_by_query;
     for (const auto& pair : pairs) {
@@ -432,7 +445,8 @@ std::vector<QueryGroup> group_candidates(
 
 std::vector<std::vector<std::size_t>> rerank_candidates(
     const std::vector<VerificationRow>& rows,
-    const std::vector<QueryGroup>& groups) {
+    const std::vector<QueryGroup>& groups,
+    std::vector<double>& rerank_ms) {
     require(rows.size() <=
                 static_cast<std::size_t>(std::numeric_limits<int>::max()),
             "Too many candidate rows to rerank");
@@ -440,6 +454,7 @@ std::vector<std::vector<std::size_t>> rerank_candidates(
     order_by_group.reserve(groups.size());
 
     for (const auto& group : groups) {
+        const auto start = image_search::TimingClock::now();
         std::vector<image_search::CandidateResult> candidates;
         candidates.reserve(group.row_indices.size());
         std::unordered_set<std::string> original_targets;
@@ -490,6 +505,7 @@ std::vector<std::vector<std::size_t>> rerank_candidates(
                 "Reranking changed the candidate targets for " + group.query_id);
         //validate a true permutation not just a correctly sized ranking
         order_by_group.push_back(std::move(order));
+        rerank_ms.push_back(image_search::elapsed_ms(start));
     }
     return order_by_group;
 }
@@ -527,6 +543,113 @@ void write_reranked_file(
     }
 }
 
+std::vector<image_search::RetrievalMetrics> read_retrieval_metrics(
+    const Options& options, const std::vector<Pair>& pairs) {
+    std::unordered_map<std::string, std::size_t> counts;
+    for (const auto& pair : pairs) {
+        require(pair.rank > 0 && static_cast<std::size_t>(pair.rank) == ++counts[pair.query_id],
+                "Expected consecutive 1-based ranks for " + pair.query_id);
+    }
+
+    std::ifstream input(options.retrieval_tsv);
+    require(input.is_open(), "Cannot open " + options.retrieval_tsv.string());
+    std::vector<image_search::RetrievalMetrics> metrics;
+    std::unordered_set<std::string> seen;
+    std::string line;
+    while (std::getline(input, line)) {
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        const auto fields = split_tsv(line);
+        require(fields.size() == 8, "Expected eight fields in retrieval.tsv");
+        const auto& id = fields[0];
+        require(id.size() > 2 && id.ends_with("/1") && seen.insert(id).second,
+                "Invalid or duplicate query ID in retrieval.tsv: " + id);
+        const auto count = parse_integer<std::size_t>(fields[1], "candidate count");
+        require(count <= options.candidates && count == counts[id],
+                "Candidate count differs from pairs.tsv or exceeds -C for " + id);
+        counts.erase(id);
+        auto fraction = [&](std::size_t column, const std::string& name) {
+            const double value = parse_time(fields[column], name);
+            require(value <= 1.0, name + " outside [0,1] for " + id);
+            return value;
+        };
+        metrics.push_back({id, count, fraction(2, "Recall@C"), fraction(3, "ANN overlap@C"),
+                           fraction(4, "Recall@5 before"), fraction(5, "Recall@10 before"),
+                           fraction(6, "AP@10 before"),
+                           parse_time(fields[7], "search time")});
+    }
+    require(!input.bad() && !metrics.empty(), "Cannot read query metrics from retrieval.tsv");
+    require(counts.empty(), "pairs.tsv contains queries missing from retrieval.tsv");
+    return metrics;
+}
+
+void write_query_metrics(const Options& options,
+                         const std::vector<image_search::RetrievalMetrics>& initial,
+                         const std::vector<QueryGroup>& groups,
+                         const std::array<const std::vector<VerificationRow>*, 2>& verifications,
+                         const std::array<const std::vector<std::vector<std::size_t>>*, 2>& orders,
+                         const std::array<const std::vector<double>*, 2>& rerank_ms) {
+    std::unordered_map<std::string, std::size_t> group_by_id;
+    for (std::size_t i = 0; i < groups.size(); ++i) group_by_id.emplace(groups[i].query_id, i);
+    std::ofstream queries(options.output / "queries.tsv");
+    std::ofstream summary(options.output / "summary-retrieval.csv");
+    require(queries.is_open() && summary.is_open(), "Cannot create retrieval evaluation outputs");
+    queries << std::setprecision(std::numeric_limits<double>::max_digits10);
+    summary << std::setprecision(std::numeric_limits<double>::max_digits10)
+            << "matcher,queries,C,queries_with_fewer_than_C,mean_recall_C,mean_ann_overlap_C,"
+               "mean_R5_before,mean_R10_before,mAP10_before,mean_R5_after,mean_R10_after,mAP10_after,"
+               "mean_search_ms,mean_match_ms,mean_verify_ms,mean_total_ms\n";
+
+    constexpr std::array matchers{"classic", "lg"};
+    std::array<std::array<double, 12>, 2> sums{};
+    std::size_t short_lists = 0;
+    const std::vector<std::size_t> relevant{0, 1, 2, 3, 4};
+    for (const auto& before : initial) {
+        short_lists += before.candidates < options.candidates;
+        const auto group = group_by_id.find(before.query_id);
+        const auto prefix = before.query_id.substr(0, before.query_id.size() - 1);
+        for (std::size_t matcher = 0; matcher < matchers.size(); ++matcher) {
+            std::vector<std::size_t> ranked_views;
+            double match_ms = 0.0;
+            double verify_ms = 0.0;
+            if (group != group_by_id.end()) {
+                const auto group_index = group->second;
+                verify_ms = rerank_ms[matcher]->at(group_index);
+                for (auto index : orders[matcher]->at(group_index)) {
+                    const auto& row = verifications[matcher]->at(index);
+                    match_ms += row.match_ms;
+                    verify_ms += row.ransac_ms;
+                    const auto& target = row.pair.target_id;
+                    // IDs 0..4 encode this query's five HPatches target views.
+                    const bool related = target.size() == prefix.size() + 1 &&
+                        target.starts_with(prefix) && target.back() >= '2' && target.back() <= '6';
+                    ranked_views.push_back(related ? static_cast<std::size_t>(target.back() - '2') : 5);
+                }
+            }
+            const std::array values{
+                before.recall_c, before.ann_overlap_c, before.r5_before, before.r10_before,
+                before.ap10_before, image_search::recall_at_k(ranked_views, relevant, 5),
+                image_search::recall_at_k(ranked_views, relevant, 10),
+                image_search::precision_at_k(ranked_views, relevant, 10), before.search_ms,
+                match_ms, verify_ms, before.search_ms + match_ms + verify_ms
+            };
+            queries << before.query_id << '\t' << matchers[matcher] << '\t' << before.candidates;
+            for (std::size_t column = 0; column < values.size(); ++column) {
+                queries << '\t' << values[column];
+                sums[matcher][column] += values[column];
+            }
+            queries << '\n';
+        }
+    }
+    for (std::size_t matcher = 0; matcher < matchers.size(); ++matcher) {
+        summary << matchers[matcher] << ',' << initial.size() << ',' << options.candidates << ',' << short_lists;
+        for (double sum : sums[matcher]) summary << ',' << sum / initial.size();
+        summary << '\n';
+    }
+    queries.close();
+    summary.close();
+    require(queries && summary, "Failed writing retrieval evaluation outputs");
+}
+
 void run_batch(const Options& options) {
     fs::create_directories(options.output);
     const fs::path pairs_path = options.pairs.empty()
@@ -534,7 +657,9 @@ void run_batch(const Options& options) {
                                     : options.pairs;
     const std::vector<Pair> pairs = options.pairs.empty()
                                         ? make_fixed_pairs(options)
-                                        : read_pairs(options.pairs);
+                                        : read_pairs(options.pairs, !options.retrieval_tsv.empty());
+    const auto initial = options.retrieval_tsv.empty()
+        ? std::vector<image_search::RetrievalMetrics>{} : read_retrieval_metrics(options, pairs);
     if (options.pairs.empty()) {
         write_pairs(pairs_path, pairs);
     }
@@ -575,7 +700,11 @@ void run_batch(const Options& options) {
         classic.close();
         require(!classic.fail(), "Failed closing " + classic_path.string());
     }
-    if (options.lightglue_tsv.empty()) {
+    if (options.lightglue_tsv.empty() && pairs.empty()) {
+        std::ofstream empty(options.output / "lg.tsv");
+        empty.close();
+        require(static_cast<bool>(empty), "Cannot create empty lg.tsv");
+    } else if (options.lightglue_tsv.empty()) {
         const fs::path script =
             fs::path(IMAGE_SEARCH_SOURCE_DIR) / "neural.py";
         std::vector<std::string> python_args{
@@ -629,14 +758,19 @@ void run_batch(const Options& options) {
                     "Matchers do not share the same original candidate list");
         }
     }
-    const auto classic_order =
-        rerank_candidates(classic_verifications, classic_groups);
-    const auto lightglue_order =
-        rerank_candidates(lightglue_verifications, lightglue_groups);
+    std::vector<double> classic_rerank_ms, lightglue_rerank_ms;
+    const auto classic_order = rerank_candidates(classic_verifications, classic_groups, classic_rerank_ms);
+    const auto lightglue_order = rerank_candidates(lightglue_verifications, lightglue_groups, lightglue_rerank_ms);
     write_reranked_file(options.output / "reranked-classic.tsv",
                         classic_groups, classic_order, classic_verifications);
     write_reranked_file(options.output / "reranked-lg.tsv",
                         lightglue_groups, lightglue_order, lightglue_verifications);
+    if (!initial.empty()) {
+        write_query_metrics(options, initial, classic_groups,
+                            {&classic_verifications, &lightglue_verifications},
+                            {&classic_order, &lightglue_order},
+                            {&classic_rerank_ms, &lightglue_rerank_ms});
+    }
 
     const auto classic_successes = std::count_if(
         classic_verifications.begin(), classic_verifications.end(),

@@ -309,6 +309,8 @@ int main(int argc, char** argv) {
                                 cv::Size(100, 100), degenerate);
             writer.append_image("v_bird/6", "v_bird/6.ppm",
                                 cv::Size(100, 100), empty);
+            writer.append_image("i_empty/1", "i_empty/1.ppm", cv::Size(100, 100), empty);
+            writer.append_image("i_empty/2", "i_empty/2.ppm", cv::Size(100, 100), empty);
             writer.finish();
         }
 
@@ -458,6 +460,69 @@ int main(int argc, char** argv) {
         calls.clear();
         marker_file >> calls;
         check(calls == "xxx", "Fixed-mode batch must invoke Python once");
+
+        const auto retrieval_pairs = temporary / "retrieval-pairs.tsv";
+        const auto retrieval_metrics = temporary / "retrieval.tsv";
+        const auto metrics_output = temporary / "metrics-output";
+        {
+            std::ofstream file(retrieval_pairs);
+            file << "v_bird/1\ti_empty/2\t1\nv_bird/1\tv_bird/2\t2\n";
+            std::ofstream initial(retrieval_metrics);
+            initial << "v_bird/1\t2\t0.2\t1\t0.2\t0.2\t0.1\t2\n"
+                    << "i_empty/1\t0\t0\t0\t0\t0\t0\t3\n";
+        }
+        check(run_matcher(argv[1], {
+                  "-cache", cache.string(), "-pairs", retrieval_pairs.string(),
+                  "-retrieval-tsv", retrieval_metrics.string(), "-C", "10",
+                  "-out", metrics_output.string(), "-device", "cpu"
+              }), "Could not compute final retrieval metrics");
+        std::ifstream measured(metrics_output / "queries.tsv");
+        for (const std::string query_id : {"v_bird/1", "i_empty/1"}) {
+            const bool has_hits = query_id == "v_bird/1";
+            for (const std::string matcher : {"classic", "lg"}) {
+                std::string line;
+                check(static_cast<bool>(std::getline(measured, line)), "Missing query metrics row");
+                const auto fields = split_tsv(line);
+                check(fields.size() == 15 && fields[0] == query_id && fields[1] == matcher &&
+                          fields[2] == (has_hits ? "2" : "0"), "Invalid queries.tsv schema or IDs");
+                check(std::stod(fields[7]) == (has_hits ? 0.1 : 0.0) &&
+                          std::stod(fields[8]) == (has_hits ? 0.2 : 0.0) &&
+                          std::stod(fields[9]) == (has_hits ? 0.2 : 0.0) &&
+                          std::stod(fields[10]) == (has_hits ? 0.2 : 0.0),
+                      "Reranked retrieval metrics are incorrect");
+                const double search_ms = std::stod(fields[11]);
+                const double match_ms = std::stod(fields[12]);
+                const double verify_ms = std::stod(fields[13]);
+                check(search_ms == (has_hits ? 2 : 3) && match_ms >= 0.0 &&
+                          (has_hits ? verify_ms > 0.0 : (match_ms == 0.0 && verify_ms == 0.0)) &&
+                          std::abs(std::stod(fields[14]) - search_ms - match_ms - verify_ms) < 1e-8,
+                      "Query stage times are incorrect");
+            }
+        }
+        check(measured.peek() == EOF, "Unexpected extra query rows");
+        check(fs::file_size(metrics_output / "summary-retrieval.csv") > 0, "Missing retrieval summary");
+
+        const auto empty_pairs = temporary / "empty-pairs.tsv";
+        const auto empty_metrics = temporary / "empty-retrieval.tsv";
+        {
+            std::ofstream file(empty_pairs);
+            std::ofstream initial(empty_metrics);
+            initial << "i_empty/1\t0\t0\t0\t0\t0\t0\t3\n";
+        }
+        const auto empty_output = temporary / "empty-output";
+        check(run_matcher(argv[1], {
+                  "-cache", cache.string(), "-pairs", empty_pairs.string(),
+                  "-retrieval-tsv", empty_metrics.string(), "-out", empty_output.string()
+              }), "All-empty retrieval failed");
+        check(fs::file_size(empty_output / "lg.tsv") == 0, "Empty retrieval has LightGlue matches");
+        std::ifstream empty_queries(empty_output / "queries.tsv");
+        std::string empty_line;
+        for (const std::string matcher : {"classic", "lg"}) {
+            check(static_cast<bool>(std::getline(empty_queries, empty_line)) &&
+                      empty_line == "i_empty/1\t" + matcher + "\t0\t0\t0\t0\t0\t0\t0\t0\t0\t3\t0\t0\t3",
+                  "All-empty retrieval lost its query metrics");
+        }
+        check(empty_queries.peek() == EOF, "Unexpected extra rows in empty-run query metrics");
 
         fs::remove_all(temporary);
         std::cout << "test_cache_match: ALL PASSED\n";
