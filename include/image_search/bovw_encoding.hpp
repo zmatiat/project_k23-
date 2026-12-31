@@ -14,6 +14,12 @@ std::vector<float> encode_bovw_l2( const cv::Mat& descriptors, const cv::Mat& ce
 
 // Encode all cached images and save their BoVW histograms
 // to bovw.f32 in the same order as images.tsv.
-void save_bovw_encodings( const LocalFeatureReader& reader, const cv::Mat& centers, const std::filesystem::path& cache_dir);
+struct BovwEncodingTiming {
+    double encoding_ms = 0;
+    double io_ms = 0;
+};
+
+BovwEncodingTiming save_bovw_encodings(const LocalFeatureReader& reader, const cv::Mat& centers,
+                                       const std::filesystem::path& cache_dir);
 
 } // namespace image_search

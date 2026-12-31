@@ -278,7 +278,9 @@ def run_dino(args):
     import torch
 
     # Read image metadata in images.tsv order.
+    started = perf_counter()
     catalog = read_catalog(args.cache)
+    catalog_ms = (perf_counter() - started) * 1000
 
     if not catalog:
         raise ValueError("Empty image catalog")
@@ -301,8 +303,13 @@ def run_dino(args):
     print(f"Batch size: {args.batch_size}")
 
     # Load the pretrained model and preprocessing pipeline once.
+    started = perf_counter()
     model = load_dino_model(device)
     transform = build_dino_transform()
+    if device.type == "cuda":
+        torch.cuda.synchronize(device)
+    setup_ms = (perf_counter() - started) * 1000
+    preprocess_ms = extraction_ms = write_ms = 0.0
 
     output_path = args.cache / "dino.f32"
 
@@ -310,6 +317,7 @@ def run_dino(args):
 
     try:
         # Write to a temporary file to avoid incomplete cache files.
+        started = perf_counter()
         with NamedTemporaryFile(
             mode="wb",
             dir=args.cache,
@@ -318,6 +326,7 @@ def run_dino(args):
             delete=False
         ) as output:
 
+            write_ms += (perf_counter() - started) * 1000
             temp_path = Path(output.name)
 
             # Disable gradient computation during inference.
@@ -335,12 +344,15 @@ def run_dino(args):
                     batch_paths = image_paths[start:end]
 
                     # Load and preprocess each image.
+                    started = perf_counter()
                     images = [
                         load_dino_image(path, transform)
                         for path in batch_paths
                     ]
 
+                    preprocess_ms += (perf_counter() - started) * 1000
                     # Shape: [B, 3, 256, 256]
+                    started = perf_counter()
                     batch = torch.stack(images, dim=0).to(device)
 
                     # Extract CLS embeddings.
@@ -384,14 +396,19 @@ def run_dino(args):
                         "<f4", copy=False
                     )
 
+                    # The device-to-host copy waits for this batch's CUDA work.
+                    extraction_ms += (perf_counter() - started) * 1000
                     # Write one embedding per image without a header.
+                    started = perf_counter()
                     output.write(values.tobytes(order="C"))
+                    write_ms += (perf_counter() - started) * 1000
 
                     print(
                         f"DINO embeddings: {end}/{total_images}",
                         flush=True
                     )
 
+            started = perf_counter()
         # Verify the expected binary file size.
         expected_bytes = (
             total_images * DINO_DIM * np.dtype("<f4").itemsize
@@ -402,6 +419,13 @@ def run_dino(args):
 
         # Replace the final file only after successful extraction.
         temp_path.replace(output_path)
+        write_ms += (perf_counter() - started) * 1000
+        print(f"dino_catalog_read_ms: {catalog_ms:.6f}")
+        print(f"dino_setup_ms: {setup_ms:.6f}")
+        print(f"dino_read_preprocess_ms: {preprocess_ms:.6f}")
+        print(f"dino_extraction_ms: {extraction_ms:.6f}")
+        print(f"dino_cache_write_ms: {write_ms:.6f}")
+        print(f"dino_batched_ms_per_image: {(preprocess_ms + extraction_ms) / total_images:.6f}")
 
         print(f"DINO embeddings saved to {output_path}")
 

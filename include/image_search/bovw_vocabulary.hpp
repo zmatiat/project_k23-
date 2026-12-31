@@ -16,7 +16,8 @@ cv::Mat train_bovw_vocabulary(
     const LocalFeatureReader& reader,
     int vocab_size = 256,
     unsigned int seed = 1,
-    int max_iters = 30
+    int max_iters = 30,
+    double* feature_load_ms = nullptr
 );
 
 // Save the visual vocabulary to vocab.f32.
