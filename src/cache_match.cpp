@@ -1,6 +1,8 @@
 #include "image_search/dataset.hpp"
 #include "image_search/evaluation.hpp"
+#include "image_search/homography_evaluation.hpp"
 #include "image_search/local_feature_reader.hpp"
+#include "image_search/matcher_evaluation.hpp"
 #include "image_search/ransac.hpp"
 #include "image_search/reranking.hpp"
 #include "image_search/retrieval.hpp"
@@ -61,6 +63,8 @@ struct Options {
     fs::path lightglue_path;
     std::string split_name; //validation or test 
     std::string device = "auto";
+    // Classic Lowe ratio threshold
+    double rho = 0.8;
     RansacOptions ransac;
 };
 
@@ -162,6 +166,11 @@ Options parse_options(int argc, char** argv) {
             options.device = value;
         } else if (argument == "-lightglue-path") {
             options.lightglue_path = value;
+        } else if (argument == "-rho") {
+            // Validate the classic matcher threshold passed from verify run
+            options.rho = parse_time(value, argument);
+            require(options.rho > 0.0 && options.rho < 1.0,
+                    "-rho must be between 0 and 1");
         } else if (argument == "-tau") {
             options.ransac.tau = parse_time(value, argument);
             require(options.ransac.tau > 0.0, "-tau must be positive");
@@ -186,7 +195,7 @@ Options parse_options(int argc, char** argv) {
     }
 
     require(!options.cache.empty() && !options.output.empty(),
-            "Required arguments: -cache -out and either -pairs or -hp -split -set");
+            "Required arguments: -cache -out and either -pairs or -split -set");
     const bool has_pair_file = !options.pairs.empty();
     const bool has_fixed_inputs = !options.hpatches.empty() ||
                                   !options.split.empty() || split_name.has_value();
@@ -199,9 +208,8 @@ Options parse_options(int argc, char** argv) {
     require(options.retrieval_tsv.empty() || has_pair_file,
             "-retrieval-tsv requires -pairs");
     if (has_fixed_inputs) {
-        require(!options.hpatches.empty() && !options.split.empty() &&
-                    split_name.has_value(),
-                "Fixed mode requires -hp -split -set");
+        require(!options.split.empty() && split_name.has_value(),
+                "Fixed mode requires -split -set; -hp is optional");
         require(*split_name == "validation" || *split_name == "test",
                 "-set must be validation or test");
         options.split_name = *split_name;
@@ -247,23 +255,95 @@ std::vector<Pair> read_pairs(const fs::path& path, bool allow_empty) {
     }
     return pairs;
 }
-// for every sequence in the requested split create five pairs with the first image as query and the remaining five images as targets
-//expecting 115 pairs 
-std::vector<Pair> make_fixed_pairs(const Options& options) {
-    const image_search::Dataset dataset(options.hpatches, options.split);
+// index prepared image records by ID to look up cached features and source paths
+using CacheImageIndex =
+    std::unordered_map<std::string, const image_search::ImageManifestRow*>;
+
+CacheImageIndex index_cache_images(
+    const std::vector<image_search::ImageManifestRow>& cache_rows) {
+    CacheImageIndex index;
+    index.reserve(cache_rows.size());
+    for (const auto& row : cache_rows) {
+        index.emplace(row.image_id, &row);
+    }
+    return index;
+}
+
+//resolve relative manifest paths against the cache ,preserve absolute paths.
+fs::path cached_image_path(const Options& options,
+                           const image_search::ImageManifestRow& row) {
+    fs::path path = row.path;
+    if (path.is_relative()) {
+        path = options.cache / path;
+    }
+    return fs::absolute(path).lexically_normal();
+}
+
+//use -hp when supplied (otherwise find the sequence beside its cached I1 image)
+fs::path fixed_sequence_directory(
+    const Options& options, const CacheImageIndex& cache_images,
+    const std::string& sequence_name) {
+    if (!options.hpatches.empty()) {
+        return options.hpatches / sequence_name;
+    }
+    const auto query = cache_images.find(sequence_name + "/1");
+    require(query != cache_images.end(),
+            "Missing cached image for fixed query " + sequence_name + "/1");
+    return cached_image_path(options, *query->second).parent_path();
+}
+
+// build the fixed protocol: 23 queries, each paired with views I2 through I6.
+std::vector<Pair> make_fixed_pairs(
+    const Options& options,
+    const std::vector<image_search::ImageManifestRow>& cache_rows) {
+    const image_search::Dataset dataset(options.split);
     const auto type = options.split_name == "validation"
                           ? image_search::DatasetType::Validation
                           : image_search::DatasetType::Test;
     const auto sequences = dataset.with_type(type);
     require(!sequences.empty(), "No sequences in requested split");
+    require(sequences.size() == 23,
+            "Fixed mode requires the complete 23-query split");
 
+    const auto cache_images = index_cache_images(cache_rows);
     std::vector<Pair> pairs;
     pairs.reserve(sequences.size() * 5);
     for (const auto* sequence : sequences) {
-        require(sequence->images.size() == 6,
-                "Expected six images in fixed-mode sequence " + sequence->name);
+        std::array<const image_search::ImageManifestRow*, 6> views{};
+        for (int view = 1; view <= 6; ++view) {
+            const auto image = cache_images.find(
+                sequence->name + "/" + std::to_string(view));
+            require(image != cache_images.end(),
+                    "Missing cached view " + std::to_string(view) +
+                        " for fixed sequence " + sequence->name);
+            views[static_cast<std::size_t>(view - 1)] = image->second;
+        }
+
+        const fs::path sequence_directory =
+            fixed_sequence_directory(options, cache_images, sequence->name);
+        // without -hp, all cached views must share the directory containing H_1_j files.
+        if (options.hpatches.empty()) {
+            for (int view = 1; view <= 6; ++view) {
+                const auto image_path = cached_image_path(
+                    options, *views[static_cast<std::size_t>(view - 1)]);
+                require(image_path.parent_path() == sequence_directory,
+                        "Cached image paths do not share a sequence directory for " +
+                            sequence->name);
+            }
+        }
+
         const std::string query_id = sequence->name + "/1";
         for (int image = 2; image <= 6; ++image) {
+            // Validate h_gt before including this prescribed pair in the run
+            const fs::path homography_path =
+                sequence_directory / ("H_1_" + std::to_string(image));
+            require(fs::is_regular_file(homography_path),
+                    "Missing fixed-mode homography: " +
+                        homography_path.string());
+            require(image_search::read_ground_truth_homography(
+                        homography_path.c_str()).has_value(),
+                    "Invalid fixed-mode homography: " +
+                        homography_path.string());
             pairs.push_back(
                 {query_id, sequence->name + "/" + std::to_string(image), image - 1});
         }
@@ -632,12 +712,19 @@ void write_query_metrics(const Options& options,
                 image_search::precision_at_k(ranked_views, relevant, 10), before.search_ms,
                 match_ms, verify_ms, before.search_ms + match_ms + verify_ms
             };
+            //reject non-finite metrics or timings before writing the query row
+            require(std::all_of(values.begin(), values.end(), [](double value) {
+                        return std::isfinite(value) && value >= 0.0;
+                    }),
+                    "Retrieval metrics or stage times are invalid for " +
+                        before.query_id);
             queries << before.query_id << '\t' << matchers[matcher] << '\t' << before.candidates;
             for (std::size_t column = 0; column < values.size(); ++column) {
                 queries << '\t' << values[column];
                 sums[matcher][column] += values[column];
             }
-            queries << '\n';
+            queries << '\t' << (before.candidates < options.candidates ? 1 : 0)
+                    << '\n';
         }
     }
     for (std::size_t matcher = 0; matcher < matchers.size(); ++matcher) {
@@ -650,13 +737,137 @@ void write_query_metrics(const Options& options,
     require(queries && summary, "Failed writing retrieval evaluation outputs");
 }
 
+// keep per-pair measurements and aggregates for both matchers in fixed mode.
+struct FixedSplitEvaluation {
+    std::array<std::vector<image_search::FixedPairMetrics>, 2> pair_metrics;
+    std::array<image_search::FixedSplitMetrics, 2> summaries;
+};
+
+//score prescribed pairs against h_gt after matching and ransac have completed
+FixedSplitEvaluation evaluate_fixed_split(
+    const Options& options, const std::vector<Pair>& pairs,
+    const std::vector<MatchRow>& classic_rows,
+    const std::vector<VerificationRow>& classic_verifications,
+    const std::vector<MatchRow>& lightglue_rows,
+    const std::vector<VerificationRow>& lightglue_verifications,
+    const std::vector<image_search::ImageManifestRow>& cache_rows) {
+    constexpr std::size_t expected_queries = 23;
+    constexpr std::size_t expected_pairs = expected_queries * 5;
+    require(pairs.size() == expected_pairs,
+            "Fixed mode must evaluate all 115 prescribed pairs");
+    require(classic_rows.size() == pairs.size() &&
+                lightglue_rows.size() == pairs.size() &&
+                classic_verifications.size() == pairs.size() &&
+                lightglue_verifications.size() == pairs.size(),
+            "Fixed-mode matcher and verification row counts differ");
+
+    std::unordered_map<std::string, cv::Size> image_sizes;
+    const auto cache_images = index_cache_images(cache_rows);
+    for (const auto& row : cache_rows) {
+        image_sizes.emplace(row.image_id, cv::Size(row.width, row.height));
+    }
+
+    FixedSplitEvaluation evaluation;
+    evaluation.pair_metrics[0].reserve(expected_pairs);
+    evaluation.pair_metrics[1].reserve(expected_pairs);
+    const std::array<const std::vector<MatchRow>*, 2> matcher_rows{
+        &classic_rows, &lightglue_rows};
+    const std::array<const std::vector<VerificationRow>*, 2> verifications{
+        &classic_verifications, &lightglue_verifications};
+
+    std::unordered_set<std::string> query_ids;
+    for (std::size_t pair_index = 0; pair_index < pairs.size(); ++pair_index) {
+        const auto& pair = pairs[pair_index];
+        query_ids.insert(pair.query_id);
+        require(pair.query_id.ends_with("/1"),
+                "Fixed-mode query must be view 1: " + pair.query_id);
+        const auto slash = pair.target_id.find_last_of('/');
+        require(slash != std::string::npos &&
+                    pair.target_id.substr(0, slash) ==
+                        pair.query_id.substr(0, pair.query_id.find_last_of('/')),
+                "Fixed-mode target must belong to its query sequence");
+        const int target_view = parse_integer<int>(
+            pair.target_id.substr(slash + 1), "fixed target view");
+        require(target_view >= 2 && target_view <= 6 &&
+                    pair.rank == target_view - 1,
+                "Invalid fixed-mode target rank for " + pair.target_id);
+
+        const auto size = image_sizes.find(pair.query_id);
+        require(size != image_sizes.end(),
+                "Missing cached image dimensions for " + pair.query_id);
+        const std::string sequence_name =
+            pair.query_id.substr(0, pair.query_id.find_last_of('/'));
+        const fs::path homography_path =
+            fixed_sequence_directory(options, cache_images, sequence_name) /
+            ("H_1_" + std::to_string(target_view));
+        const auto ground_truth =
+            image_search::read_ground_truth_homography(homography_path.c_str());
+        require(ground_truth.has_value(),
+                "Missing or invalid ground-truth homography: " +
+                    homography_path.string());
+
+        for (std::size_t matcher = 0; matcher < matcher_rows.size(); ++matcher) {
+            const auto& match_row = matcher_rows[matcher]->at(pair_index);
+            const auto& verification = verifications[matcher]->at(pair_index);
+            require(match_row.pair.query_id == pair.query_id &&
+                        match_row.pair.target_id == pair.target_id &&
+                        verification.pair.query_id == pair.query_id &&
+                        verification.pair.target_id == pair.target_id,
+                    "Fixed-mode matcher rows do not match the prescribed pair order");
+            auto metrics = image_search::evaluate_fixed_pair(
+                match_row.matches, match_row.match_ms, verification.result,
+                verification.ransac_ms, *ground_truth, size->second,
+                options.ransac.tau);
+            evaluation.pair_metrics[matcher].push_back(std::move(metrics));
+        }
+    }
+
+    require(query_ids.size() == expected_queries,
+            "Fixed mode must evaluate 23 distinct queries");
+    for (std::size_t matcher = 0; matcher < evaluation.pair_metrics.size(); ++matcher) {
+        evaluation.summaries[matcher] =
+            image_search::summarize_fixed_pairs(evaluation.pair_metrics[matcher]);
+        require(evaluation.summaries[matcher].pair_count == expected_pairs,
+                "Fixed evaluation did not account for all 115 pairs");
+    }
+    return evaluation;
+}
+
+//rates use every pair, each mean omits its own undefined values
+void print_fixed_split_summary(const FixedSplitEvaluation& evaluation) {
+    constexpr std::array matcher_names{"classic", "lightglue"};
+    std::cout << "Fixed evaluation (retrieval and reranking skipped): "
+              << evaluation.pair_metrics[0].size() << " pairs across 23 queries\n";
+    for (std::size_t matcher = 0; matcher < matcher_names.size(); ++matcher) {
+        const auto& summary = evaluation.summaries[matcher];
+        std::cout << matcher_names[matcher]
+                  << " valid homography rate: "
+                  << summary.valid_homography_rate
+                  << ", success rate (<5 px): "
+                  << summary.success_rate
+                  << ", mean GT-match fraction: ";
+        if (summary.mean_ground_truth_match_fraction) {
+            std::cout << *summary.mean_ground_truth_match_fraction;
+        } else std::cout << "NA";
+        std::cout << ", mean estimated-match fraction: ";
+        if (summary.mean_inlier_fraction) std::cout << *summary.mean_inlier_fraction;
+        else std::cout << "NA";
+        std::cout << ", mean corner error: ";
+        if (summary.mean_corner_error) std::cout << *summary.mean_corner_error;
+        else std::cout << "NA";
+        std::cout << '\n';
+    }
+}
+
 void run_batch(const Options& options) {
     fs::create_directories(options.output);
+    // The manifest provides cached features and source paths for fixed mode pairs
+    const image_search::LocalFeatureReader reader(options.cache);
     const fs::path pairs_path = options.pairs.empty()
                                     ? options.output / "pairs.tsv"
                                     : options.pairs;
     const std::vector<Pair> pairs = options.pairs.empty()
-                                        ? make_fixed_pairs(options)
+                                        ? make_fixed_pairs(options, reader.rows())
                                         : read_pairs(options.pairs, !options.retrieval_tsv.empty());
     const auto initial = options.retrieval_tsv.empty()
         ? std::vector<image_search::RetrievalMetrics>{} : read_retrieval_metrics(options, pairs);
@@ -664,7 +875,6 @@ void run_batch(const Options& options) {
         write_pairs(pairs_path, pairs);
     }
 
-    const image_search::LocalFeatureReader reader(options.cache);
     FeatureMap features;
     for (const auto& pair : pairs) {
         if (!features.contains(pair.query_id)) {
@@ -682,7 +892,9 @@ void run_batch(const Options& options) {
             const auto& query = get_features(features, pair.query_id);
             const auto& target = get_features(features, pair.target_id);
             const auto start = std::chrono::steady_clock::now();
-            const auto matches = image_search::match_sift(query, target);
+            // Apply the configured Lowe ratio to the cached descriptors.
+            const auto matches =
+                image_search::match_sift(query, target, options.rho);
             const double elapsed_ms = std::chrono::duration<double, std::milli>(
                                           std::chrono::steady_clock::now() - start)
                                           .count();
@@ -737,6 +949,14 @@ void run_batch(const Options& options) {
                             classic_rows, classic_verifications);
     write_verification_file(options.output / "ransac-lg.tsv",
                             lightglue_rows, lightglue_verifications);
+    // The fixed list is evaluated pair-by-pair against ground truth, without retrieval reranking.
+    if (options.pairs.empty()) {
+        const auto fixed_evaluation =
+            evaluate_fixed_split(options, pairs, classic_rows, classic_verifications,
+                                 lightglue_rows, lightglue_verifications,
+                                 reader.rows());
+        print_fixed_split_summary(fixed_evaluation);
+    }
     // rank each matchers copy of the same query/target/rank groups independently
     const auto classic_groups = group_candidates(classic_verifications);
     const auto lightglue_groups = group_candidates(lightglue_verifications);
@@ -758,18 +978,20 @@ void run_batch(const Options& options) {
                     "Matchers do not share the same original candidate list");
         }
     }
-    std::vector<double> classic_rerank_ms, lightglue_rerank_ms;
-    const auto classic_order = rerank_candidates(classic_verifications, classic_groups, classic_rerank_ms);
-    const auto lightglue_order = rerank_candidates(lightglue_verifications, lightglue_groups, lightglue_rerank_ms);
-    write_reranked_file(options.output / "reranked-classic.tsv",
-                        classic_groups, classic_order, classic_verifications);
-    write_reranked_file(options.output / "reranked-lg.tsv",
-                        lightglue_groups, lightglue_order, lightglue_verifications);
-    if (!initial.empty()) {
-        write_query_metrics(options, initial, classic_groups,
-                            {&classic_verifications, &lightglue_verifications},
-                            {&classic_order, &lightglue_order},
-                            {&classic_rerank_ms, &lightglue_rerank_ms});
+    if (!options.pairs.empty()) {
+        std::vector<double> classic_rerank_ms, lightglue_rerank_ms;
+        const auto classic_order = rerank_candidates(classic_verifications, classic_groups, classic_rerank_ms);
+        const auto lightglue_order = rerank_candidates(lightglue_verifications, lightglue_groups, lightglue_rerank_ms);
+        write_reranked_file(options.output / "reranked-classic.tsv",
+                            classic_groups, classic_order, classic_verifications);
+        write_reranked_file(options.output / "reranked-lg.tsv",
+                            lightglue_groups, lightglue_order, lightglue_verifications);
+        if (!initial.empty()) {
+            write_query_metrics(options, initial, classic_groups,
+                                {&classic_verifications, &lightglue_verifications},
+                                {&classic_order, &lightglue_order},
+                                {&classic_rerank_ms, &lightglue_rerank_ms});
+        }
     }
 
     const auto classic_successes = std::count_if(
