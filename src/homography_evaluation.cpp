@@ -37,6 +37,10 @@ std::optional<cv::Matx33d> normalized_valid_homography(const cv::Matx33d& H) {
 
 } // namespace
 
+bool is_valid_homography(const cv::Matx33d& homography) {
+    return normalized_valid_homography(homography).has_value();
+}
+
 std::optional<cv::Matx33d> read_ground_truth_homography(
     const char* homography_file) {
     // HPatches stores each ground-truth homography as nine scalar values.
@@ -167,16 +171,25 @@ std::optional<double> evaluate_homography(
 }
 
 void HomographyMetrics::add_pair(std::optional<double> corner_error) {
+    add_pair(corner_error.has_value(), corner_error);
+}
+
+void HomographyMetrics::add_pair(
+    bool homography_valid, std::optional<double> corner_error) {
     if (corner_error && (!std::isfinite(*corner_error) || *corner_error < 0.0)) {
         throw std::invalid_argument("Corner error must be finite and nonnegative, or nullopt");
     }
+    if (corner_error && !homography_valid) {
+        throw std::invalid_argument("A corner error requires a valid homography");
+    }
     ++relevant_pairs_;
+    if (homography_valid) ++valid_pairs_;
     if (!corner_error) return;
-    ++valid_pairs_;
+    ++corner_error_pairs_;
     if (*corner_error < 5.0) ++accurate_pairs_5px_;
     // Failures never contribute zero to this mean.
     mean_corner_error_ += (*corner_error - mean_corner_error_) /
-                          static_cast<double>(valid_pairs_);
+                          static_cast<double>(corner_error_pairs_);
 }
 
 double HomographyMetrics::valid_rate() const {
@@ -188,7 +201,7 @@ double HomographyMetrics::accurate_rate_5px() const {
 }
 
 std::optional<double> HomographyMetrics::mean_corner_error() const {
-    if (!valid_pairs_) return std::nullopt;
+    if (!corner_error_pairs_) return std::nullopt;
     return mean_corner_error_;
 }
 

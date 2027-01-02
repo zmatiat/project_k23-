@@ -9,6 +9,8 @@ namespace image_search {
 std::optional<cv::Matx33d> read_ground_truth_homography(
     const char* homography_file);
 
+bool is_valid_homography(const cv::Matx33d& homography);
+
 double project_corner_error(
     const cv::Matx33d& estimated,
     const cv::Matx33d& ground_truth,
@@ -26,6 +28,7 @@ std::optional<double> evaluate_homography(
 class HomographyMetrics {
 public:
     void add_pair(std::optional<double> corner_error);
+    void add_pair(bool homography_valid, std::optional<double> corner_error);
     std::size_t relevant_pairs() const { return relevant_pairs_; }
     std::size_t valid_pairs() const { return valid_pairs_; }
     std::size_t accurate_pairs_5px() const { return accurate_pairs_5px_; }
@@ -37,6 +40,7 @@ private:
     std::size_t relevant_pairs_ = 0;
     std::size_t valid_pairs_ = 0;
     std::size_t accurate_pairs_5px_ = 0;
+    std::size_t corner_error_pairs_ = 0;
     double mean_corner_error_ = 0.0;
 };
 
