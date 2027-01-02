@@ -295,6 +295,10 @@ int main(int argc, char** argv) {
             {0, 0}, {10, 10}, {20, 20}, {30, 30}
         };
         const auto degenerate = make_features(degenerate_descriptors, collinear_points);
+        std::vector<std::string> fixed_sequences{"v_bird"};
+        for (int sequence = 0; sequence < 22; ++sequence) {
+            fixed_sequences.push_back("v_fixed_" + std::to_string(sequence));
+        }
         {
             image_search::LocalFeatureWriter writer(cache);
             writer.append_image("v_bird/1", "v_bird/1.ppm",
@@ -311,6 +315,21 @@ int main(int argc, char** argv) {
                                 cv::Size(100, 100), empty);
             writer.append_image("i_empty/1", "i_empty/1.ppm", cv::Size(100, 100), empty);
             writer.append_image("i_empty/2", "i_empty/2.ppm", cv::Size(100, 100), empty);
+            for (const auto& name : fixed_sequences) {
+                if (name == "v_bird") continue;
+                writer.append_image(name + "/1", name + "/1.ppm",
+                                    cv::Size(100, 100), query);
+                writer.append_image(name + "/2", name + "/2.ppm",
+                                    cv::Size(100, 100), target);
+                writer.append_image(name + "/3", name + "/3.ppm",
+                                    cv::Size(100, 100), empty);
+                writer.append_image(name + "/4", name + "/4.ppm",
+                                    cv::Size(100, 100), fewer);
+                writer.append_image(name + "/5", name + "/5.ppm",
+                                    cv::Size(100, 100), degenerate);
+                writer.append_image(name + "/6", name + "/6.ppm",
+                                    cv::Size(100, 100), empty);
+            }
             writer.finish();
         }
 
@@ -403,18 +422,36 @@ int main(int argc, char** argv) {
         marker_file >> calls;
         check(calls == "xx", "Each batch run must invoke Python exactly once");
 
+        for (const std::string rho : {"0", "1", "nan"}) {
+            check(!run_matcher(argv[1], {
+                      "-cache", cache.string(), "-pairs", pairs.string(),
+                      "-out", (temporary / ("invalid-rho-" + rho)).string(),
+                      "-rho", rho, "-device", "cpu"
+                  }),
+                  "match_cache accepted an invalid Lowe ratio");
+        }
+
         check(setenv("CACHE_MATCH_TEST_INVALID", "0", 1) == 0,
               "Could not disable invalid-output test case");
         const auto hpatches = temporary / "hpatches";
-        const auto sequence = hpatches / "v_bird";
-        fs::create_directories(sequence);
-        for (int image = 1; image <= 6; ++image) {
-            std::ofstream(sequence / (std::to_string(image) + ".ppm"));
-        }
         const auto split = temporary / "split.txt";
         {
             std::ofstream file(split);
-            file << "v_bird validation\n";
+            for (const auto& name : fixed_sequences) {
+                const auto sequence = hpatches / name;
+                fs::create_directories(sequence);
+                for (int image = 1; image <= 6; ++image) {
+                    std::ofstream(sequence / (std::to_string(image) + ".ppm"));
+                }
+                for (int target_view = 2; target_view <= 6; ++target_view) {
+                    std::ofstream homography(sequence /
+                                             ("H_1_" + std::to_string(target_view)));
+                    homography << "1 0 12\n0 1 -7\n0 0 1\n";
+                    check(static_cast<bool>(homography),
+                          "Could not write fixed ground-truth homography");
+                }
+                file << name << " validation\n";
+            }
             check(static_cast<bool>(file), "Could not write fixed-mode split");
         }
         const auto fixed_output = temporary / "fixed-output";
@@ -423,24 +460,26 @@ int main(int argc, char** argv) {
                   "-split", split.string(), "-set", "validation",
                   "-out", fixed_output.string(), "-device", "cpu"
               }),
-              "Fixed mode failed to generate and validate split pairs");
-        const std::vector<std::pair<std::string, std::string>> fixed_pairs{
-            {"v_bird/1", "v_bird/2"},
-            {"v_bird/1", "v_bird/3"},
-            {"v_bird/1", "v_bird/4"},
-            {"v_bird/1", "v_bird/5"},
-            {"v_bird/1", "v_bird/6"}
-        };
-        validate_outputs(fixed_output, fixed_pairs, {8, 0, 3, 4, 0});
-        validate_geometry_outputs(
-            fixed_output, fixed_pairs, {true, false, false, false, false});
-        validate_reranked_outputs(fixed_output, {
-            {"v_bird/1", "v_bird/2", 1, 1, true, 6},
-            {"v_bird/1", "v_bird/3", 2, 2, false, 0},
-            {"v_bird/1", "v_bird/4", 3, 3, false, 0},
-            {"v_bird/1", "v_bird/5", 4, 4, false, 0},
-            {"v_bird/1", "v_bird/6", 5, 5, false, 0}
-        });
+              "Fixed mode failed to evaluate the complete 115-pair split");
+        std::vector<std::pair<std::string, std::string>> fixed_pairs;
+        std::vector<std::size_t> fixed_match_counts;
+        std::vector<bool> fixed_ransac_success;
+        for (const auto& name : fixed_sequences) {
+            for (int target_view = 2; target_view <= 6; ++target_view) {
+                fixed_pairs.emplace_back(
+                    name + "/1", name + "/" + std::to_string(target_view));
+                fixed_match_counts.push_back(
+                    target_view == 2 ? 8 : (target_view == 3 || target_view == 6 ? 0 :
+                                            target_view == 4 ? 3 : 4));
+                fixed_ransac_success.push_back(target_view == 2);
+            }
+        }
+        check(fixed_pairs.size() == 115, "Test fixture must include 115 fixed pairs");
+        validate_outputs(fixed_output, fixed_pairs, fixed_match_counts);
+        validate_geometry_outputs(fixed_output, fixed_pairs, fixed_ransac_success);
+        check(!fs::exists(fixed_output / "reranked-classic.tsv") &&
+                  !fs::exists(fixed_output / "reranked-lg.tsv"),
+              "Fixed mode must skip reranking");
         std::ifstream generated_pairs(fixed_output / "pairs.tsv");
         std::string pair_line;
         for (std::size_t index = 0; index < fixed_pairs.size(); ++index) {
@@ -450,7 +489,7 @@ int main(int argc, char** argv) {
             check(fields.size() == 3 &&
                       fields[0] == fixed_pairs[index].first &&
                       fields[1] == fixed_pairs[index].second &&
-                      fields[2] == std::to_string(index + 1),
+                      fields[2] == std::to_string(index % 5 + 1),
                   "Fixed mode generated an invalid pair contract");
         }
         check(!std::getline(generated_pairs, pair_line),
@@ -483,8 +522,15 @@ int main(int argc, char** argv) {
                 std::string line;
                 check(static_cast<bool>(std::getline(measured, line)), "Missing query metrics row");
                 const auto fields = split_tsv(line);
-                check(fields.size() == 15 && fields[0] == query_id && fields[1] == matcher &&
+                check(fields.size() == 16 && fields[0] == query_id && fields[1] == matcher &&
                           fields[2] == (has_hits ? "2" : "0"), "Invalid queries.tsv schema or IDs");
+                check(std::stod(fields[3]) == (has_hits ? 0.2 : 0.0) &&
+                          std::stod(fields[4]) == (has_hits ? 1.0 : 0.0) &&
+                          std::stod(fields[5]) == (has_hits ? 0.2 : 0.0) &&
+                          std::stod(fields[6]) == (has_hits ? 0.2 : 0.0) &&
+                          std::stod(fields[7]) == (has_hits ? 0.1 : 0.0) &&
+                          fields[15] == "1",
+                      "Initial retrieval metrics or below-C flag are incorrect");
                 check(std::stod(fields[7]) == (has_hits ? 0.1 : 0.0) &&
                           std::stod(fields[8]) == (has_hits ? 0.2 : 0.0) &&
                           std::stod(fields[9]) == (has_hits ? 0.2 : 0.0) &&
@@ -495,7 +541,7 @@ int main(int argc, char** argv) {
                 const double verify_ms = std::stod(fields[13]);
                 check(search_ms == (has_hits ? 2 : 3) && match_ms >= 0.0 &&
                           (has_hits ? verify_ms > 0.0 : (match_ms == 0.0 && verify_ms == 0.0)) &&
-                          std::abs(std::stod(fields[14]) - search_ms - match_ms - verify_ms) < 1e-8,
+                          std::stod(fields[14]) == search_ms + match_ms + verify_ms,
                       "Query stage times are incorrect");
             }
         }
@@ -519,7 +565,7 @@ int main(int argc, char** argv) {
         std::string empty_line;
         for (const std::string matcher : {"classic", "lg"}) {
             check(static_cast<bool>(std::getline(empty_queries, empty_line)) &&
-                      empty_line == "i_empty/1\t" + matcher + "\t0\t0\t0\t0\t0\t0\t0\t0\t0\t3\t0\t0\t3",
+                      empty_line == "i_empty/1\t" + matcher + "\t0\t0\t0\t0\t0\t0\t0\t0\t0\t3\t0\t0\t3\t1",
                   "All-empty retrieval lost its query metrics");
         }
         check(empty_queries.peek() == EOF, "Unexpected extra rows in empty-run query metrics");
