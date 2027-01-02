@@ -88,6 +88,18 @@ int main() {
     assert(close(metrics.accurate_rate_5px(), 1.0 / 115));
     assert(metrics.mean_corner_error() && close(*metrics.mean_corner_error(), 2.5));
 
+    image_search::HomographyMetrics undefined_corner;
+    undefined_corner.add_pair(true, std::nullopt);
+    undefined_corner.add_pair(true, 5.0);
+    undefined_corner.add_pair(false, std::nullopt);
+    assert(undefined_corner.relevant_pairs() == 3);
+    assert(undefined_corner.valid_pairs() == 2);
+    assert(undefined_corner.accurate_pairs_5px() == 0);
+    assert(close(undefined_corner.valid_rate(), 2.0 / 3.0));
+    assert(close(undefined_corner.accurate_rate_5px(), 0.0));
+    assert(undefined_corner.mean_corner_error() &&
+           close(*undefined_corner.mean_corner_error(), 5.0));
+
     image_search::HomographyMetrics failures;
     assert(failures.valid_rate() == 0 && !failures.mean_corner_error());
     for (int i = 0; i < 5; ++i) failures.add_pair(std::nullopt);

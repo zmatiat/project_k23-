@@ -104,6 +104,8 @@ add_executable(match_cache
     src/homography.cpp
     src/ransac.cpp
     src/reranking.cpp
+    src/homography_evaluation.cpp
+    src/matcher_evaluation.cpp
     src/image_manifest.cpp
     src/local_feature_reader.cpp
 )
@@ -445,6 +447,23 @@ target_link_libraries(test_cache_match PRIVATE
 )
 
 add_dependencies(test_cache_match match_cache)
+
+add_executable(test_matcher_evaluation
+    tests/test_matcher_evaluation.cpp
+    src/matcher_evaluation.cpp
+    src/homography_evaluation.cpp
+)
+
+target_include_directories(test_matcher_evaluation PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/include
+)
+
+target_link_libraries(test_matcher_evaluation PRIVATE
+    ${OpenCV_LIBS}
+    Eigen3::Eigen
+)
+
+target_compile_options(test_matcher_evaluation PRIVATE -Wall -Wextra -Wpedantic)
 
 add_executable(test_bovw_vocabulary
     tests/test_bovw_vocabulary.cpp
